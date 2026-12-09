@@ -102,3 +102,13 @@ test("authenticated status, native UI, export and deletion cover monitor metadat
   assert.ok(accountRoute.indexOf('"paper_settlement_monitor_state"') < accountRoute.indexOf('"bets"'));
   assert.match(accountRoute, /automatic settlement monitor state/);
 });
+
+test("Liiga final-score-only provider stays off without consuming a request", async () => {
+  const { loadScoreEvents } = await import("../lib/paper-score-provider.js");
+  for (const sport of ["icehockey_finland_liiga", "icehockey_liiga"]) {
+    const result = await loadScoreEvents(sport, {fetchImpl: () => assert.fail("must not use provider")});
+    assert.equal(result.status, 422);
+    assert.deepEqual(result.events, []);
+    assert.match(result.warning, /verified market scope/);
+  }
+});

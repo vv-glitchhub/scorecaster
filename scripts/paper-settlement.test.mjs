@@ -46,7 +46,7 @@ test("finds the exact scores event from the stored odds event id", () => {
   assert.equal(findScoreEventForBet(paperBet(), [other, target]), target);
 });
 
-test("falls back to normalized home and away team names for older paper bets", () => {
+test("falls back only to a unique legacy match with the same sport, teams, and kickoff", () => {
   const event = completedEvent({
     id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     home_team: "Tampere-Lynx",
@@ -54,13 +54,19 @@ test("falls back to normalized home and away team names for older paper bets", (
   });
   const bet = paperBet({
     client_ref: "old-client-ref",
-    raw_pick: {},
+    raw_pick: { commenceTime: event.commence_time },
+    sport: event.sport_key,
     home_team: null,
     away_team: null,
     match: "Tampere Lynx – Helsinki Bears"
   });
 
   assert.equal(findScoreEventForBet(bet, [event]), event);
+  assert.equal(findScoreEventForBet({ ...bet, raw_pick: {} }, [event]), null);
+  const later = { ...event, commence_time: "2026-07-16T18:00:00Z", id:"later" };
+  assert.equal(findScoreEventForBet(bet, [later]), null);
+  assert.equal(findScoreEventForBet(bet, [later, event]), event);
+  assert.equal(findScoreEventForBet(bet, [event, {...event,id:"duplicate"}]), null);
 });
 
 test("settles a winning home selection and calculates paper profit", () => {
@@ -109,4 +115,47 @@ test("does not invent a result for incomplete, malformed or unsupported selectio
     settlePaperBetFromScore(paperBet({ label: "Over 5.5" }), completedEvent()),
     null
   );
+});
+
+test("an explicit event never falls back to another match between the same teams", () => {
+  const rematch = completedEvent({ id: "another-fixture" });
+  assert.equal(findScoreEventForBet(paperBet(), [rematch]), null);
+  assert.equal(settlePaperBetFromScore(paperBet(), rematch), null);
+  assert.equal(findScoreEventForBet(paperBet(), [completedEvent(), completedEvent()]), null);
+});
+
+test("unknown event identity fails closed across sports or conflicting team names", () => {
+  const nhlBet = paperBet({ sport: "icehockey_nhl" });
+  const unrelated = [
+    completedEvent({ sport_key: "soccer_epl" }),
+    completedEvent({ home_team: "Wrong Home" })
+  ];
+  for (const event of unrelated) {
+    assert.equal(findScoreEventForBet(nhlBet, [event]), null);
+    assert.equal(settlePaperBetFromScore(nhlBet, event), null);
+  }
+  const bet = paperBet({ client_ref: "legacy", raw_pick: {} });
+  assert.equal(findScoreEventForBet(bet, [completedEvent(), completedEvent({ id: "rematch" })]), null);
+});
+
+test("missing and partial scores are not automatically treated as zero", () => {
+  for (const score of [null, "", " ", false, "-1", "1.5"]) {
+    assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({
+      scores: [{ name: "Tampere Lynx", score }, { name: "Helsinki Bears", score: "2" }]
+    })), null);
+  }
+  assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({ completed: "false" })), null);
+  assert.equal(settlePaperBetFromScore(paperBet({label:"Draw"}), completedEvent({
+    scores:[{name:"Tampere Lynx",score:0},{name:"Helsinki Bears",score:"0"}]
+  }))?.status, "won");
+});
+
+test("Liiga paper entries stay pending when only overtime-inclusive scores are available", () => {
+  for (const sport of ["icehockey_finland_liiga", "icehockey_liiga"]) {
+    const event=completedEvent({ sport_key: "icehockey_liiga" });
+    for (const label of ["Tampere Lynx", "Helsinki Bears", "Draw"]) {
+      assert.equal(settlePaperBetFromScore(paperBet({ sport, label }), event), null);
+    }
+  }
+  assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({ sport_key:"icehockey_liiga" })), null);
 });
