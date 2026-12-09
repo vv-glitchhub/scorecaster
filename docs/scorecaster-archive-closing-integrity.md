@@ -74,3 +74,25 @@ Before relying on an archive as a rollback option:
   effective permissions, or sign-in are not verified, even if the closing
   fingerprints and row counts match. No production write or retention change
   follows automatically from passing these checks.
+
+### Isolate the target before the first restore
+
+Do not use the dashboard's [Restore to a new project](https://supabase.com/docs/guides/platform/clone-project)
+as the zero-cost rehearsal. It requires a paid plan with physical backups,
+and copied database jobs can start as soon as restoration finishes.
+
+For a logical restore, enforce working deny-by-default network egress on
+the disposable target before importing anything. Inspect the archive for
+scheduled jobs, webhooks, queued requests, and functions or triggers that
+can enqueue them. Keep those actors disabled or omit their operational
+data during the rehearsal; record omissions explicitly. Do not copy
+production API credentials into the test. Verify with a local synthetic
+sentinel and connection logs that no production service can be reached.
+Do not start a hosted clone or change source jobs for this check.
+
+Inventory Vault dependencies separately. The [logical restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
+distinguishes encrypted database rows from their root key. Use test secrets
+to verify integration behavior in isolation. If an actual recovery needs
+Vault material, require a separately authorized encrypted recovery procedure;
+do not infer it from a public-schema dump or export secret values for the
+rehearsal.
