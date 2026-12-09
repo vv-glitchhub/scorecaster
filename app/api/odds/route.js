@@ -1,5 +1,6 @@
 import { SPORTS } from "../../../lib/sports";
 import { enrichGamesWithVeikkaus } from "../../../lib/veikkaus-odds-provider.mjs";
+import { oddsFailureReason, shouldRetryWinnerMarket } from "../../../lib/odds-provider-retry.mjs";
 
 const ALLOWED_SPORTS = new Set(SPORTS.flatMap((group) => group.leagues.map((league) => league.key)));
 const ALLOWED_MARKETS = new Set(["h2h", "spreads", "totals"]);
@@ -132,7 +133,8 @@ export async function GET(request) {
   // Some leagues/providers expose H2H but not spreads/totals. Optional market
   // support must not make the entire league disappear from Top Picks. Retry the
   // canonical winner market only when a combined request fails.
-  if (requestedMarkets.includes(",") && requestedMarkets.includes("h2h")) {
+  let failure = primary;
+  if (shouldRetryWinnerMarket(primary, requestedMarkets)) {
     const h2h = await fetchPrimaryOdds({ sport, markets: "h2h", apiKey });
     if (h2h.ok) {
       return enrichAndRespond({
@@ -140,22 +142,23 @@ export async function GET(request) {
         sport,
         servedMarkets: "h2h",
         requestedMarkets,
-        fallbackReason: `Optional markets unavailable (primary HTTP ${primary.status ?? "timeout"})`
+        fallbackReason: `Optional markets unavailable (primary HTTP ${primary.status})`
       });
     }
+    failure = h2h;
   }
 
-  const upstreamStatus = primary.status !== null && primary.status >= 400 && primary.status < 500 ? 502 : 503;
+  const upstreamStatus = failure.status !== null && failure.status >= 400 && failure.status < 500 ? 502 : 503;
   return json(
     {
       ok: false,
       source: "upstream_error",
-      reason: primary.data?.message || (primary.timedOut ? "Live odds request timed out" : "Live odds provider is temporarily unavailable"),
-      upstreamStatus: primary.status,
+      reason: oddsFailureReason(failure),
+      upstreamStatus: failure.status,
       sport,
       markets: requestedMarkets,
       count: 0,
-      providerHeaders: primary.providerHeaders,
+      providerHeaders: failure.providerHeaders,
       data: []
     },
     upstreamStatus,

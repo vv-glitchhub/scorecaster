@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { oddsFailureReason, shouldRetryWinnerMarket } from '../lib/odds-provider-retry.mjs';
 import { marketCoverage, scopeLeagueFixtures } from '../lib/live-market-availability.mjs';
 
 const recommendations = fs.readFileSync(new URL('../app/api/recommendations/route.js', import.meta.url), 'utf8');
@@ -44,4 +45,27 @@ test('Top Picks distinguish wrong-league, mixed and verified-empty provider resp
   });
   assert.match(topPicks, /scopeLeagueFixtures\(providerGames, league\)/);
   assert.match(topPicks, /if \(scoped\.wrongLeagueOnly\) return unavailable\("invalid-provider-league"/);
+});
+
+
+test('odds requests retry only a documented market error and never reflect provider messages', () => {
+  const markets = 'h2h,spreads,totals';
+  const upstream = (status, error_code, other = {}) => ({
+    ok: false, status, data: { error_code, message: 'private upstream detail' }, ...other
+  });
+  for (const status of [400, 422]) {
+    assert.equal(shouldRetryWinnerMarket(upstream(status, 'INVALID_MARKET'), markets), true);
+  }
+  for (const [status, code] of [[401,'DEACTIVATED_KEY'],[402,'OUT_OF_USAGE_CREDITS'],[429,'EXCEEDED_FREQ_LIMIT'],
+    [403,'INVALID_MARKET'],[500,'INVALID_MARKET'],[400,'INVALID_REGION'],[422,null],[200,'INVALID_MARKET'],[null,null]]) {
+    const response = upstream(status,code);
+    assert.equal(shouldRetryWinnerMarket(response, markets),false);
+    assert.doesNotMatch(oddsFailureReason(response), /private upstream detail/);
+  }
+  assert.equal(shouldRetryWinnerMarket(upstream(400,'INVALID_MARKET',{timedOut:true}),markets),false);
+  assert.equal(shouldRetryWinnerMarket(upstream(400,'INVALID_MARKET'),'h2h'),false);
+  assert.equal(shouldRetryWinnerMarket(upstream(400,'INVALID_MARKET'),'spreads,totals'),false);
+  assert.equal(oddsFailureReason(upstream(402,'OUT_OF_USAGE_CREDITS')),'Live odds provider quota unavailable');
+  assert.match(odds, /if \(shouldRetryWinnerMarket\(primary, requestedMarkets\)\)/);
+  assert.match(odds, /reason: oddsFailureReason\(failure\)/);
 });
