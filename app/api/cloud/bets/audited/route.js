@@ -9,16 +9,13 @@ import {
   readJsonBody
 } from "../../../../../lib/api-security";
 import { compactFormRestFeatureSnapshot } from "../../../../../lib/form-rest-shadow-model.mjs";
+import { matchAuditedPaperFixture, requestedPaperFixture } from "../../../../../lib/audited-paper-fixture.mjs";
 import { POST as savePaperBets } from "../route.js";
 import { GET as getTopPicks } from "../../../top-picks/route.js";
 
 export const dynamic = "force-dynamic";
 
 const MAX_AUDITED_BETS = 10;
-
-function normalized(value) {
-  return cleanText(value, 240).toLowerCase().replace(/\s+/g, " ");
-}
 
 function finiteProbability(value) {
   if (value === null || value === undefined || value === "") return null;
@@ -67,20 +64,11 @@ function clientRef(value = {}, index = 0) {
   return cleanText(value.id || value.client_ref || `${match}-${label}-${odds}-${index}`, 240);
 }
 
-function samePick(current, requested) {
-  const currentEvent = eventId(current);
-  const requestedEvent = eventId(requested);
-  if (!currentEvent || !requestedEvent || currentEvent !== requestedEvent) return false;
-  return normalized(selection(current)) === normalized(selection(requested));
-}
-
-async function loadCurrentPicks(request, bets) {
-  const sports = [...new Set(
-    bets.map((bet) => cleanText(bet.sport || bet.sportKey || bet.league, 120)).filter(Boolean)
-  )].sort().slice(0, 6);
+async function loadCurrentPicks(request, fixtures) {
+  const sports = [...new Set(fixtures.map((fixture) => fixture.sport))].sort().slice(0, 6);
   const target = new URL("/api/top-picks", request.url);
   if (sports.length) target.searchParams.set("sports", sports.join(","));
-  const eventIds = [...new Set(bets.map(eventId).filter(Boolean))];
+  const eventIds = [...new Set(fixtures.map((fixture) => fixture.event))];
   if (sports.length === 1 && eventIds.length === 1) target.searchParams.set("eventId", eventIds[0]);
   const response = await getTopPicks(new Request(target, { method: "GET" }));
   const payload = await response.json();
@@ -126,6 +114,7 @@ function serverVerifiedBet(item, current) {
     homeTeam: cleanText(pick.homeTeam, 160),
     awayTeam: cleanText(pick.awayTeam, 160),
     selection: selection(pick),
+    market: item.market,
     odds: Number(pick.odds),
     stake: requested.stake,
     edge: Number.isFinite(Number(pick.edge)) ? Number(pick.edge) : null,
@@ -171,7 +160,8 @@ function decisionEvidence(item, current) {
     modelMode,
     decision: cleanText(pick.productDecision || pick.decision, 30).toUpperCase() || null,
     analysisGeneratedAt: current.generatedAt,
-    commenceTime: iso(pick.commenceTime ?? pick.commence_time),
+    commenceTime: item.kickoff,
+    marketKey: item.market,
     fixtureSource: cleanText(pick.fixtureSource, 120) || null,
     bookmakerCount: Number.isFinite(Number(pick.bookmakerCount)) ? Number(pick.bookmakerCount) : null,
     closingEvidencePolicy: "final-eligible-prestart-market-microstructure-consensus-only",
@@ -212,18 +202,23 @@ export async function POST(request) {
     return jsonResponse({ ok: false, error: "No paper picks supplied" }, 400, requestId);
   }
 
-  const current = await loadCurrentPicks(request, bets);
+  const fixtures = bets.map((bet) => requestedPaperFixture(bet || {}));
+  if (fixtures.some(fixture => !fixture)) {
+    return jsonResponse({ ok: false, error: "Every paper pick needs one exact event and sport" }, 400, requestId);
+  }
+  const current = await loadCurrentPicks(request, fixtures);
   if (!current.ok) {
     return jsonResponse({ ok: false, error: current.error }, current.status, requestId);
   }
 
+  const now = Date.now();
   const verified = bets.map((bet, index) => {
-    const pick = current.picks.find((candidate) => samePick(candidate, bet));
-    return pick ? { bet, pick, clientRef: clientRef(bet, index) } : null;
+    const currentFixture = matchAuditedPaperFixture(current.picks, bet, now);
+    return currentFixture ? { bet, ...currentFixture, clientRef: clientRef(bet, index) } : null;
   });
   if (verified.some((item) => !item)) {
     return jsonResponse(
-      { ok: false, error: "A paper pick was not present in the current server-verified analysis" },
+      { ok: false, error: "Could not verify an unambiguous paper pick before the scheduled start" },
       409,
       requestId
     );
