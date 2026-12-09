@@ -220,11 +220,11 @@ export default function TrackingPage() {
       const payload = await payloadOf(response);
       const report = readPaperScoreCheck(response.status, payload);
       if (!report) throw new Error(payload.error || "Result check failed");
-      const { checked, settled, pending, liigaPending, updateFailures, otherWarnings } = report;
+      const { checked, settled, pending, liigaPending, updateFailures, notUpdated, otherWarnings } = report;
       const feedback = [tr({
-        fi: `Tarkistettiin ${checked}, ratkaistiin ${settled} ja avoimeksi jäi ${pending}.`,
-        en: `Checked ${checked}, settled ${settled} and ${pending} remain open.`,
-        es: `Se comprobaron ${checked}, se resolvieron ${settled} y quedan ${pending} abiertas.`
+        fi: `Tarkistettiin ${checked}, ratkaistiin ${settled} ja ${pending} jäi tässä tarkistuksessa ratkaisematta.`,
+        en: `Checked ${checked}; settled ${settled}; did not settle ${pending} in this check.`,
+        es: `Se comprobaron ${checked}; se resolvieron ${settled} y quedaron ${pending} sin resolver en esta revisión.`
       })];
       if (liigaPending) feedback.push(tr({
         fi: "Liiga-valinnat jäivät avoimiksi: pelkkä lopputulos ei riitä, jos ei tiedetä, tarkoittiko valinta varsinaista peliaikaa vai myös jatkoaikaa.",
@@ -235,6 +235,11 @@ export default function TrackingPage() {
         fi: `Tulosta ei saatu tallennettua ${updateFailures} valinnalle.`,
         en: `Could not save the result for ${updateFailures} picks.`,
         es: `No se pudo guardar el resultado de ${updateFailures} pronósticos.`
+      }));
+      if (notUpdated) feedback.push(tr({
+        fi: `Tallennus ohitettiin ${notUpdated} valinnalta, koska tiedot muuttuivat tai valinta poistettiin tarkistuksen aikana.`,
+        en: `Skipped saving ${notUpdated} picks because they changed or were deleted during the check.`,
+        es: `No se guardaron ${notUpdated} pronósticos porque cambiaron o se eliminaron durante la revisión.`
       }));
       if (otherWarnings) feedback.push(tr({
         fi: `Muita tuloslähteen varoituksia: ${otherWarnings}.`,

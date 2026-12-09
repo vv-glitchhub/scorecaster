@@ -128,6 +128,7 @@ export async function POST(request) {
 
   const settledRows = updates.filter((item) => item.data && !item.error).map((item) => item.data);
   const updateFailures = updates.filter((item) => item.error).length;
+  const notUpdated = updates.length - settledRows.length - updateFailures;
 
   return jsonResponse({
     ok: updateFailures === 0,
@@ -138,6 +139,7 @@ export async function POST(request) {
     skippedSports: requestedSports.slice(MAX_SPORTS_PER_CHECK),
     providerWarnings,
     updateFailures,
+    notUpdated,
     data: settledRows
   }, updateFailures === 0 ? 200 : 207, requestId);
 }
