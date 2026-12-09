@@ -46,3 +46,31 @@ The SQL was checked in a synthetic PostgreSQL 17 engine using the existing
 table definitions. An unchanged sample matched; swaps of opening and closing
 IDs and changes to a source timestamp or snapshot price were detected even
 with matching counts. This does not certify a production archive.
+
+
+## Account and paper-history recovery gate
+
+This check and the public-schema archive are **not a full Supabase backup**.
+Application rows can reference original `auth.users` IDs. Recreating the same
+email address with a new UUID is not equivalent. A restore using
+`--no-owner --no-acl` also does not prove that the correct roles can see the
+correct rows.
+
+Before relying on an archive as a rollback option:
+
+- Inventory public-to-managed dependencies and required project configuration
+  separately. Keep authorized account data and any required sensitive settings
+  in an approved, encrypted archive on a trusted device, never alongside a
+  public SQL manifest or in GitHub. See the [Supabase backup and restore guide](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore)
+  and [Auth migration notes](https://supabase.com/kb/troubleshooting/migrating-auth-users-between-projects).
+- Use a disposable, isolated restore target. Disable outbound jobs and provider
+  calls before testing. Verify the original owner references resolve. Reproduce
+  the test with two synthetic test accounts: each sees its own pending and
+  resolved paper records, cannot see the other's, and no account-specific rows
+  are visible without a session. Use fresh sessions in this target, not
+  production session tokens. Also verify the actual Auth configuration and
+  supported sign-in flow without sending real account email from the test.
+- Mark recovery as incomplete if the user IDs, expected account history,
+  effective permissions, or sign-in are not verified, even if the closing
+  fingerprints and row counts match. No production write or retention change
+  follows automatically from passing these checks.
