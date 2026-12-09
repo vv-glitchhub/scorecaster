@@ -159,3 +159,31 @@ test("Liiga paper entries stay pending when only overtime-inclusive scores are a
   }
   assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({ sport_key:"icehockey_liiga" })), null);
 });
+
+test("an unchanged event ID cannot grade a paper pick tied to a different kickoff", () => {
+  const event = completedEvent();
+  const base = paperBet();
+  const same = { ...base, raw_pick: { ...base.raw_pick, commenceTime: "2026-07-15T21:00:00+03:00" } };
+  assert.equal(findScoreEventForBet(same, [event]), event);
+  assert.equal(settlePaperBetFromScore(same, event)?.status, "won");
+  const rescheduled = completedEvent({ commence_time: "2026-07-16T18:00:00Z" });
+  assert.equal(findScoreEventForBet(same, [rescheduled]), null);
+  assert.equal(settlePaperBetFromScore(same, rescheduled), null);
+  assert.equal(findScoreEventForBet(same, [rescheduled, event]), null);
+});
+
+test("kickoff-dependent score matching rejects missing, ambiguous or conflicting times", () => {
+  const event = completedEvent();
+  const base = paperBet();
+  for (const commenceTime of ["2026-07-15T18:00:00", "2026-07-15", "2026-02-31T18:00:00Z", "not a time"]) {
+    assert.equal(findScoreEventForBet({ ...base, raw_pick: { ...base.raw_pick, commenceTime } }, [event]), null);
+  }
+  const timed = paperBet({ commence_time: event.commence_time });
+  assert.equal(findScoreEventForBet(timed, [event]), event);
+  assert.equal(findScoreEventForBet(timed, [completedEvent({ commence_time: null })]), null);
+  assert.equal(findScoreEventForBet({ ...timed, raw_pick: {
+    ...base.raw_pick, commenceTime: "2026-07-16T18:00:00Z"
+  } }, [event]), null);
+  // A legacy pick with a definite event ID did not record a kickoff.
+  assert.equal(findScoreEventForBet(base, [event]), event);
+});
