@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabase } from "../../../lib/supabase";
+import { oddsProviderSport, scopePrimaryOdds } from "../../../lib/odds-provider-league.mjs";
 
 const CACHE = new Map();
 const CACHE_MS = 5 * 60 * 1000;
@@ -84,7 +85,7 @@ function normalizeBookmakers(bookmakers = []) {
     .filter((b) => (b.markets || []).length > 0);
 }
 
-function formatApiGame(g) {
+function formatApiGame(g, scheduleOnly) {
   return {
     id: g.id,
     home: g.home_team,
@@ -97,7 +98,7 @@ function formatApiGame(g) {
     }),
     commence_time: g.commence_time,
     dayLabel: getDayLabel(g.commence_time),
-    bookmakers: normalizeBookmakers(g.bookmakers || [])
+    bookmakers: scheduleOnly ? [] : normalizeBookmakers(g.bookmakers || [])
   };
 }
 
@@ -161,45 +162,7 @@ async function persistGames(sportKey, games) {
   return { savedMatches, savedOdds };
 }
 
-function buildBookmakersFromSnapshots(match, snapshots) {
-  const outcomes = [];
-  const seen = new Set();
-
-  for (const row of snapshots) {
-    const key = `${row.outcome_name}-${row.odds}`;
-
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    outcomes.push({
-      name: row.outcome_name,
-      price: Number(row.odds)
-    });
-  }
-
-  const sortedOutcomes = outcomes.sort((a, b) => {
-    const homeA = a.name === match.home_team ? 0 : a.name === "Draw" ? 1 : 2;
-    const homeB = b.name === match.home_team ? 0 : b.name === "Draw" ? 1 : 2;
-    return homeA - homeB;
-  });
-
-  return [
-    {
-      key: "cached_best_odds",
-      title: "Cached Best Odds",
-      last_update: new Date().toISOString(),
-      markets: [
-        {
-          key: "h2h",
-          last_update: new Date().toISOString(),
-          outcomes: sortedOutcomes
-        }
-      ]
-    }
-  ];
-}
-
-function formatDbGame(match, snapshots) {
+function formatDbGame(match) {
   return {
     id: match.id,
     home: match.home_team,
@@ -211,8 +174,8 @@ function formatDbGame(match, snapshots) {
       minute: "2-digit"
     }),
     commence_time: match.commence_time,
-    dayLabel: match.day_label || getDayLabel(match.commence_time),
-    bookmakers: buildBookmakersFromSnapshots(match, snapshots)
+    dayLabel: getDayLabel(match.commence_time),
+    bookmakers: []
   };
 }
 
@@ -237,33 +200,9 @@ async function loadGamesFromSupabase(sportKey) {
     isWithin3DaysInFinland(m.commence_time)
   );
 
-  if (filteredMatches.length === 0) {
-    return [];
-  }
-
-  const matchIds = filteredMatches.map((m) => m.id);
-
-  const { data: snapshots, error: snapshotError } = await supabase
-    .from("odds_snapshots")
-    .select("match_id, bookmaker, market_key, outcome_name, odds")
-    .in("match_id", matchIds);
-
-  if (snapshotError) {
-    throw new Error(`Supabase odds fetch error: ${snapshotError.message}`);
-  }
-
-  const byMatchId = new Map();
-
-  for (const row of snapshots || []) {
-    if (!byMatchId.has(row.match_id)) {
-      byMatchId.set(row.match_id, []);
-    }
-    byMatchId.get(row.match_id).push(row);
-  }
-
-  return filteredMatches.map((match) =>
-    formatDbGame(match, byMatchId.get(match.id) || [])
-  );
+  // The legacy snapshot query cannot attest the original price timestamp
+  // or that several outcomes came from one bookmaker and observation.
+  return filteredMatches.map(formatDbGame);
 }
 
 export async function GET(req) {
@@ -283,8 +222,11 @@ export async function GET(req) {
       return NextResponse.json({
         games: cached.games,
         cached: true,
-        lastUpdate: cached.timestamp,
-        source: cached.source || "cache"
+        lastUpdate: cached.lastUpdate,
+        source: cached.source || "cache",
+        oddsStatus: cached.oddsStatus,
+        partialUpstream: cached.partialUpstream,
+        fallback: cached.source === "supabase_fallback"
       });
     }
 
@@ -302,8 +244,11 @@ export async function GET(req) {
 
     if (apiKey) {
       try {
+        const providerSport = oddsProviderSport(sportKey);
+        // This legacy route requests only ordinary H2H, not Liiga regulation 1X2.
+        const scheduleOnly = providerSport === "icehockey_liiga";
         const url =
-          `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/` +
+          `https://api.the-odds-api.com/v4/sports/${providerSport}/odds/` +
           `?apiKey=${apiKey}&regions=eu&markets=h2h&oddsFormat=decimal`;
 
         const res = await fetch(url, {
@@ -320,19 +265,27 @@ export async function GET(req) {
           throw new Error(`Unexpected API response for sportKey: ${sportKey}`);
         }
 
-        const filtered = data.filter((g) =>
-          isWithin3DaysInFinland(g.commence_time)
+        const scope = scopePrimaryOdds(data, sportKey);
+        if (scope.wrongLeagueOnly) throw new Error("Odds provider returned only out-of-scope games");
+        const filtered = scope.fixtures.filter((g) =>
+          typeof g.id === "string" && g.id && typeof g.home_team === "string" && typeof g.away_team === "string" &&
+          Number.isFinite(Date.parse(g.commence_time)) && isWithin3DaysInFinland(g.commence_time)
         );
+        const partialUpstream = scope.dataQualityPartial || scope.fixtures.some(
+          g => !g.id || typeof g.id !== "string" || typeof g.home_team !== "string" ||
+            typeof g.away_team !== "string" || !Number.isFinite(Date.parse(g.commence_time))
+        );
+        const oddsStatus = scheduleOnly ? "regulation_market_unavailable" : "legacy_h2h";
 
         const games = filtered
           .sort((a, b) => new Date(a.commence_time) - new Date(b.commence_time))
           .slice(0, 50)
-          .map(formatApiGame);
+          .map(game => formatApiGame(game, scheduleOnly));
 
         let savedMatches = 0;
         let savedOdds = 0;
 
-        if (hasSupabase) {
+        if (hasSupabase && !scheduleOnly) {
           const persisted = await persistGames(sportKey, games);
           savedMatches = persisted.savedMatches;
           savedOdds = persisted.savedOdds;
@@ -343,16 +296,21 @@ export async function GET(req) {
         CACHE.set(sportKey, {
           timestamp: now,
           games,
-          source: "api"
+          source: "api",
+          lastUpdate: scheduleOnly ? null : now,
+          oddsStatus,
+          partialUpstream
         });
 
         return NextResponse.json({
           games,
           cached: false,
-          lastUpdate: now,
+          lastUpdate: scheduleOnly ? null : now,
           savedMatches,
           savedOdds,
-          source: "api"
+          source: "api",
+          oddsStatus,
+          partialUpstream
         });
       } catch (apiError) {
         console.error("Primary Odds API failed, trying Supabase fallback:", apiError);
@@ -375,17 +333,22 @@ export async function GET(req) {
     CACHE.set(sportKey, {
       timestamp: now,
       games: fallbackGames,
-      source: "supabase_fallback"
+      source: "supabase_fallback",
+      lastUpdate: null,
+      oddsStatus: "cached_schedule_only",
+      partialUpstream: true
     });
 
     return NextResponse.json({
       games: fallbackGames,
       cached: false,
-      lastUpdate: now,
+      lastUpdate: null,
       savedMatches: 0,
       savedOdds: 0,
       source: "supabase_fallback",
-      fallback: true
+      fallback: true,
+      oddsStatus: "cached_schedule_only",
+      partialUpstream: true
     });
   } catch (error) {
     console.error("games route error:", error);
