@@ -84,6 +84,7 @@ export async function POST(request) {
   const candidates = bets
     .map((bet) => {
       if (String(bet.market || "h2h").toLowerCase() !== "h2h") return null;
+      if (typeof bet.updated_at !== "string" || !bet.updated_at.trim()) return null;
       const events = eventsBySport.get(String(bet.sport || "")) || [];
       const event = findScoreEventForBet(bet, events);
       const settlement = event ? settlePaperBetFromScore(bet, event) : null;
@@ -116,6 +117,9 @@ export async function POST(request) {
       .eq("id", bet.id)
       .eq("user_id", auth.user.id)
       .eq("status", "open")
+      // A score request may finish after a paper audit is saved. The old
+      // raw_pick cannot replace newer evidence even if the row is still open.
+      .eq("updated_at", bet.updated_at)
       .select(BET_SELECT)
       .maybeSingle();
 

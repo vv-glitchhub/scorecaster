@@ -17,3 +17,9 @@ test("the verified audit path only updates just-created unchanged open rows",asy
   assert.match(api,/\.filter\(item => !skipped\.has\(item\.clientRef\)\)/);
   assert.match(api,/\.eq\("id", row\.id\)\s+\.eq\("user_id", auth\.user\.id\)\s+\.eq\("status", "open"\)\s+\.eq\("updated_at", row\.updated_at\)/);
 });
+
+test("the score check does not overwrite a paper audit added while scores were loading", async()=>{
+  const api=await read("app/api/cloud/bets/settle/route.js");
+  assert.match(api,/typeof bet\.updated_at !== "string" \|\| !bet\.updated_at\.trim\(\)/);
+  assert.match(api,/\.eq\("id", bet\.id\)\s+\.eq\("user_id", auth\.user\.id\)\s+\.eq\("status", "open"\)[\s\S]*?\.eq\("updated_at", bet\.updated_at\)\s+\.select\(BET_SELECT\)/);
+});
