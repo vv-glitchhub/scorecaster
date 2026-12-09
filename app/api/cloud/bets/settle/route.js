@@ -79,7 +79,7 @@ export async function POST(request) {
   const eventsBySport = new Map(scoreResponses.map((item) => [item.sport, item.events]));
   const providerWarnings = scoreResponses
     .filter((item) => item.warning)
-    .map((item) => ({ sport: item.sport, error: item.warning }));
+    .map((item) => ({ sport: item.sport, error: item.warning, ...(item.code ? { code: item.code } : {}) }));
 
   const candidates = bets
     .map((bet) => {

@@ -14,6 +14,7 @@ import { calculateTrackingStats, calculateProfitLoss, calculateCLV } from "../..
 import { formatPercent } from "../../lib/analysis-engine";
 import MatchStoryCard from "./MatchStoryCard";
 import { fetchJson } from "../../lib/client-request.mjs";
+import { readPaperScoreCheck } from "../../lib/paper-score-check-feedback.mjs";
 import { loginHref } from "../../lib/auth-navigation.mjs";
 
 function resultStyle(result) {
@@ -217,13 +218,30 @@ export default function TrackingPage() {
     try {
       const response = await fetch("/api/cloud/bets/settle", { method: "POST", signal: AbortSignal.timeout(55000) });
       const payload = await payloadOf(response);
-      if (!response.ok || payload.ok === false) throw new Error(payload.error || "Result check failed");
-      const warnings = Number(payload.providerWarnings?.length || 0) + Number(payload.updateFailures || 0);
-      setMessage(tr({
-        fi: `Tarkistettiin ${payload.checked || 0}, ratkaistiin ${payload.settled || 0} ja avoimeksi jäi ${payload.pending || 0}.${warnings ? ` Varoituksia ${warnings}.` : ""}`,
-        en: `Checked ${payload.checked || 0}, settled ${payload.settled || 0} and ${payload.pending || 0} remain open.${warnings ? ` Warnings: ${warnings}.` : ""}`,
-        es: `Se comprobaron ${payload.checked || 0}, se resolvieron ${payload.settled || 0} y quedan ${payload.pending || 0}.${warnings ? ` Avisos: ${warnings}.` : ""}`
+      const report = readPaperScoreCheck(response.status, payload);
+      if (!report) throw new Error(payload.error || "Result check failed");
+      const { checked, settled, pending, liigaPending, updateFailures, otherWarnings } = report;
+      const feedback = [tr({
+        fi: `Tarkistettiin ${checked}, ratkaistiin ${settled} ja avoimeksi jäi ${pending}.`,
+        en: `Checked ${checked}, settled ${settled} and ${pending} remain open.`,
+        es: `Se comprobaron ${checked}, se resolvieron ${settled} y quedan ${pending} abiertas.`
+      })];
+      if (liigaPending) feedback.push(tr({
+        fi: "Liiga-valinnat jäivät avoimiksi: pelkkä lopputulos ei riitä, jos ei tiedetä, tarkoittiko valinta varsinaista peliaikaa vai myös jatkoaikaa.",
+        en: "Liiga picks remain open: the final score alone is not enough when the pick may cover regulation time or include overtime.",
+        es: "Los pronósticos de Liiga siguen abiertos: el resultado final no basta si no se sabe si la selección incluye la prórroga."
       }));
+      if (updateFailures) feedback.push(tr({
+        fi: `Tulosta ei saatu tallennettua ${updateFailures} valinnalle.`,
+        en: `Could not save the result for ${updateFailures} picks.`,
+        es: `No se pudo guardar el resultado de ${updateFailures} pronósticos.`
+      }));
+      if (otherWarnings) feedback.push(tr({
+        fi: `Muita tuloslähteen varoituksia: ${otherWarnings}.`,
+        en: `Other score source warnings: ${otherWarnings}.`,
+        es: `Otros avisos de la fuente de resultados: ${otherWarnings}.`
+      }));
+      setMessage(feedback.join(" "));
       await loadPortfolio({ silent: true });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Result check failed");
