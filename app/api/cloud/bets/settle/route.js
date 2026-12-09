@@ -7,7 +7,7 @@ import {
   publicError
 } from "../../../../../lib/api-security";
 import { findScoreEventForBet, settlePaperBetFromScore } from "../../../../../lib/paper-settlement-engine.mjs";
-import { loadScoreEvents } from "../../../../../lib/paper-score-provider.js";
+import { loadScoreEventBatch } from "../../../../../lib/paper-score-provider.js";
 import { SPORTS } from "../../../../../lib/sports";
 
 export const dynamic = "force-dynamic";
@@ -39,10 +39,6 @@ export async function POST(request) {
   });
   if (limited) return limited;
 
-  if (!process.env.ODDS_API_KEY) {
-    return jsonResponse({ ok: false, error: "Automatic score settlement is not configured" }, 503, requestId);
-  }
-
   const { data: openBets, error: loadError } = await auth.supabase
     .from("bets")
     .select(BET_SELECT)
@@ -62,9 +58,9 @@ export async function POST(request) {
       .map((bet) => String(bet.sport || ""))
       .filter((sport) => SUPPORTED_SPORTS.has(sport))
   )];
-  const checkedSports = requestedSports.slice(0, MAX_SPORTS_PER_CHECK);
+  const nextSports = requestedSports.slice(0, MAX_SPORTS_PER_CHECK);
 
-  if (!checkedSports.length) {
+  if (!nextSports.length) {
     return jsonResponse({
       ok: true,
       checked: bets.length,
@@ -75,7 +71,7 @@ export async function POST(request) {
     }, 200, requestId);
   }
 
-  const scoreResponses = await Promise.all(checkedSports.map((sport) => loadScoreEvents(sport)));
+  const { scoreResponses, checkedSports, skippedSports } = await loadScoreEventBatch(nextSports);
   const eventsBySport = new Map(scoreResponses.map((item) => [item.sport, item.events]));
   const providerWarnings = scoreResponses
     .filter((item) => item.warning)
@@ -136,7 +132,7 @@ export async function POST(request) {
     settled: settledRows.length,
     pending: Math.max(0, bets.length - settledRows.length),
     checkedSports,
-    skippedSports: requestedSports.slice(MAX_SPORTS_PER_CHECK),
+    skippedSports: [...skippedSports, ...requestedSports.slice(MAX_SPORTS_PER_CHECK)],
     providerWarnings,
     updateFailures,
     notUpdated,

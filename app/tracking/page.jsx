@@ -220,7 +220,7 @@ export default function TrackingPage() {
       const payload = await payloadOf(response);
       const report = readPaperScoreCheck(response.status, payload);
       if (!report) throw new Error(payload.error || "Result check failed");
-      const { checked, settled, pending, liigaPending, updateFailures, notUpdated, otherWarnings } = report;
+      const { checked, settled, pending, liigaPending, updateFailures, notUpdated, providerPaused, otherWarnings } = report;
       const feedback = [tr({
         fi: `Tarkistettiin ${checked}, ratkaistiin ${settled} ja ${pending} jäi tässä tarkistuksessa ratkaisematta.`,
         en: `Checked ${checked}; settled ${settled}; did not settle ${pending} in this check.`,
@@ -240,6 +240,11 @@ export default function TrackingPage() {
         fi: `Tallennus ohitettiin ${notUpdated} valinnalta, koska tiedot muuttuivat tai valinta poistettiin tarkistuksen aikana.`,
         en: `Skipped saving ${notUpdated} picks because they changed or were deleted during the check.`,
         es: `No se guardaron ${notUpdated} pronósticos porque cambiaron o se eliminaron durante la revisión.`
+      }));
+      if (providerPaused) feedback.push(tr({
+        fi: "Tuloslähde ei ollut käytettävissä kaikille sarjoille. Tarkistamatta jääneitä valintoja ei ratkaistu.",
+        en: "The score source was unavailable for some leagues. Unchecked picks were not settled.",
+        es: "La fuente de resultados no estuvo disponible para algunas ligas. Los pronósticos no comprobados siguen sin resolver."
       }));
       if (otherWarnings) feedback.push(tr({
         fi: `Muita tuloslähteen varoituksia: ${otherWarnings}.`,
