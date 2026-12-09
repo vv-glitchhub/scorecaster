@@ -428,8 +428,9 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
       { method: "GET", headers: { Accept: "application/json" } }
     ));
 
-    if (!response.ok) return unavailable("provider-unavailable", response.status);
     const data = await response.json();
+    if (!response.ok) return unavailable(data?.errorCode === "invalid-provider-league"
+      ? "invalid-provider-league" : "provider-unavailable", response.status);
     if (data?.source !== "live" || data?.ok !== true) {
       return unavailable("invalid-provider-response", response.status);
     }
@@ -437,6 +438,9 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
     const providerGames = getGamesFromResponse(data);
     const scoped = scopeLeagueFixtures(providerGames, league);
     if (scoped.wrongLeagueOnly) return unavailable("invalid-provider-league", response.status);
+    const dataQualityPartial = data.dataQualityPartial === true || scoped.dataQualityPartial;
+    const providerGameCount = Number.isSafeInteger(data.providerGames) && data.providerGames >= providerGames.length
+      ? data.providerGames : providerGames.length;
     const structurallyValid = scoped.fixtures.filter((game) =>
       isUsableLiveFixture(game, {
         now,
@@ -448,7 +452,7 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
     );
 
     const fixtures = directoryFixtures(nearTermGames, league, findLeagueTitle(league));
-    if (directory) return { ok: true, sportKey: league, dataQualityPartial: scoped.dataQualityPartial, fixtures, picks: [], providerGames: providerGames.length, acceptedGames: fixtures.length };
+    if (directory) return { ok: true, sportKey: league, dataQualityPartial, fixtures, picks: [], providerGames: providerGameCount, acceptedGames: fixtures.length };
     // An event drill-down must not depend on making the league top 24.
     const analysisGames = eventId ? nearTermGames.filter((game) => String(game.id) === eventId) : nearTermGames;
     const picks = TOP_PICK_MARKETS.flatMap((marketKey) =>
@@ -474,10 +478,10 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
       ok: true,
       sportKey: league,
       marketFallback: data.marketFallback === true,
-      dataQualityPartial: scoped.dataQualityPartial,
+      dataQualityPartial,
       fixtures,
       picks,
-      providerGames: providerGames.length,
+      providerGames: providerGameCount,
       acceptedGames: nearTermGames.length
     };
   } catch (error) {

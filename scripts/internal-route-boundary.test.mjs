@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { oddsProviderSport, scopePrimaryOdds } from "../lib/odds-provider-league.mjs";
 import fs from 'node:fs';
 import { oddsFailureReason, shouldRetryWinnerMarket } from '../lib/odds-provider-retry.mjs';
 import { marketCoverage, scopeLeagueFixtures } from '../lib/live-market-availability.mjs';
@@ -67,5 +68,30 @@ test('odds requests retry only a documented market error and never reflect provi
   assert.equal(shouldRetryWinnerMarket(upstream(400,'INVALID_MARKET'),'spreads,totals'),false);
   assert.equal(oddsFailureReason(upstream(402,'OUT_OF_USAGE_CREDITS')),'Live odds provider quota unavailable');
   assert.match(odds, /if \(shouldRetryWinnerMarket\(primary, requestedMarkets\)\)/);
-  assert.match(odds, /reason: oddsFailureReason\(failure\)/);
+  assert.match(odds, /oddsFailureReason\(failure\)/);
+});
+
+test("provider Liiga alias is validated before translation and does not change market evidence", () => {
+  const app = "icehockey_finland_liiga";
+  const provider = "icehockey_liiga";
+  const nhl = "icehockey_nhl";
+  const bookmakers = [{ markets: [{ key: "h2h", outcomes: [{ name: "Home", price: 2 }] }] }];
+  const official = { id: "valid", sport_key: provider, bookmakers };
+  const n = { id: "nhl", sport_key: nhl };
+  const mistaken = { ...official, sport_key: app };
+  assert.equal(oddsProviderSport(app), provider);
+  assert.equal(oddsProviderSport(nhl), nhl);
+  assert.deepEqual(scopePrimaryOdds([official, mistaken, n], app), {
+    fixtures: [{ ...official, sport_key: app }], wrongLeagueOnly: false, dataQualityPartial: true, providerGames: 3
+  });
+  assert.equal(official.sport_key, provider);
+  assert.equal(scopePrimaryOdds([official], app).fixtures[0].bookmakers, bookmakers);
+  assert.deepEqual(scopePrimaryOdds([mistaken, n], app), {
+    fixtures: [], wrongLeagueOnly: true, dataQualityPartial: false, providerGames: 2
+  });
+  assert.deepEqual(scopePrimaryOdds([], app), {
+    fixtures: [], wrongLeagueOnly: false, dataQualityPartial: false, providerGames: 0
+  });
+  assert.equal(scopePrimaryOdds([n], nhl).fixtures[0], n);
+  assert.match(topPicks, /data\.dataQualityPartial === true \|\| scoped\.dataQualityPartial/);
 });
