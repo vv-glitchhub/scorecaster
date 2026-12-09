@@ -236,6 +236,9 @@ export async function POST(request) {
     );
   }
 
+  if (new Set(verified.map(item => item.clientRef)).size !== verified.length) {
+    return jsonResponse({ ok: false, error: "Duplicate references in the same paper request" }, 400, requestId);
+  }
   const canonicalBets = verified.map((item) => serverVerifiedBet(item, current));
   const baseResponse = await savePaperBets(forwardedRequest(request, canonicalBets));
   const basePayload = await baseResponse.json();
@@ -244,9 +247,12 @@ export async function POST(request) {
   }
 
   const savedRows = Array.isArray(basePayload.data) ? basePayload.data : [];
-  const updates = await Promise.all(verified.map(async (item) => {
+  const skipped = new Set(Array.isArray(basePayload.skippedClientRefs) ? basePayload.skippedClientRefs : []);
+  const updates = await Promise.all(verified.filter(item => !skipped.has(item.clientRef)).map(async (item) => {
     const row = savedRows.find((candidate) => candidate.client_ref === item.clientRef);
-    if (!row) return { ok: false, clientRef: item.clientRef, error: "Saved paper row was not returned" };
+    if (!row || row.status !== "open" || !row.updated_at) {
+      return { ok: false, clientRef: item.clientRef, error: "New paper row could not be verified" };
+    }
 
     const currentRaw = row.raw_pick && typeof row.raw_pick === "object" ? row.raw_pick : {};
     const featureSnapshot = compactFormRestFeatureSnapshot(
@@ -266,10 +272,12 @@ export async function POST(request) {
       .update({ raw_pick: nextRaw })
       .eq("id", row.id)
       .eq("user_id", auth.user.id)
+      .eq("status", "open")
+      .eq("updated_at", row.updated_at)
       .select("id,client_ref,label,match,market,bookmaker,sport,league,home_team,away_team,odds,stake,edge,ev,confidence,status,result,profit,closing_odds,clv,raw_pick,created_at,updated_at")
       .single();
 
-    return error
+    return error || !data
       ? { ok: false, clientRef: item.clientRef, error: publicError(error, "Decision audit could not be attached") }
       : { ok: true, clientRef: item.clientRef, data };
   }));
@@ -279,6 +287,7 @@ export async function POST(request) {
     {
       ok: failures.length === 0,
       synced: updates.length - failures.length,
+      skipped: skipped.size,
       auditFailures: failures.map((item) => ({ clientRef: item.clientRef, error: item.error })),
       data: updates.filter((item) => item.ok).map((item) => item.data),
       featureSnapshotSource: "server-top-picks",

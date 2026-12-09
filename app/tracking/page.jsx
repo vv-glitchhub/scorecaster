@@ -260,7 +260,11 @@ export default function TrackingPage() {
       });
       const payload = await payloadOf(response);
       if (!response.ok || !payload.ok) throw new Error(payload.error || "Local history could not be synced");
-      setMessage(tr({ fi: `${payload.synced || 0} paikallista kohdetta siirrettiin pilveen. Paikallinen varmuuskopio säilytettiin.`, en: `${payload.synced || 0} local picks were synced. The local backup was kept.`, es: `${payload.synced || 0} pronósticos se sincronizaron. Se conservó la copia local.` }));
+      setMessage(tr({
+        fi: `Pilveen lisättiin ${payload.synced || 0} kohdetta. Ennallaan säilyi ${payload.skipped || 0} jo tallennettua kohdetta.`,
+        en: `Added ${payload.synced || 0} picks to the cloud. Kept ${payload.skipped || 0} existing picks unchanged.`,
+        es: `Se añadieron ${payload.synced || 0} pronósticos. No se cambiaron ${payload.skipped || 0} ya guardados.`
+      }));
       await loadPortfolio({ silent: true });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Local history could not be synced");

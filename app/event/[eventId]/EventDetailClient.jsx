@@ -66,7 +66,12 @@ export default function EventDetailClient({ eventId, sport, initialSelection, re
     try {
       const data = await fetchJson("/api/cloud/bets/audited", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bets: [{ id: `${detail.eventId}-${selected.selection}`, eventId: detail.eventId, selection: selected.selection, sport: detail.sportKey, stake: paperStake }] }) });
       if (data?.ok === false) throw new Error("Paper decision audit failed");
-      setMessage(tr({ fi: `Tallennettu paperiseurantaan: ${selected.selection} · ${money(paperStake)}. Oikeaa vetoa ei asetettu.`, en: `Saved to paper tracking: ${selected.selection} · ${money(paperStake)}. No real bet was placed.`, es: `Guardado en seguimiento simulado: ${selected.selection} · ${money(paperStake)}. No se realizó ninguna apuesta real.` }));
+      if (data?.skipped && data?.synced === 0) setMessage(tr({
+        fi: "Valinta oli jo paperiseurannassa. Aiempaa merkintää ei muutettu.",
+        en: "This selection was already in paper tracking. The existing entry was not changed.",
+        es: "La selección ya estaba en el seguimiento simulado. No se modificó."
+      }));
+      else setMessage(tr({ fi: `Tallennettu paperiseurantaan: ${selected.selection} · ${money(paperStake)}. Oikeaa vetoa ei asetettu.`, en: `Saved to paper tracking: ${selected.selection} · ${money(paperStake)}. No real bet was placed.`, es: `Guardado en seguimiento simulado: ${selected.selection} · ${money(paperStake)}. No se realizó ninguna apuesta real.` }));
       setSuccessHref("/tracking");
     } catch (actionError) { setAuthRequired(actionError?.status === 401); setError(requestErrorText(actionError, tr)); } finally { setBusy(""); }
   }
