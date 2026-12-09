@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { marketCoverage, scopeLeagueFixtures } from '../lib/live-market-availability.mjs';
 
 const recommendations = fs.readFileSync(new URL('../app/api/recommendations/route.js', import.meta.url), 'utf8');
 const topPicks = fs.readFileSync(new URL('../app/api/top-picks/route.js', import.meta.url), 'utf8');
@@ -24,4 +25,23 @@ test('Top Picks reuse the protected odds parser and preserve verified fixture ga
   assert.match(topPicks, /isUsableLiveFixture\(/);
   assert.match(topPicks, /fixtureVerifiedByProvider: true/);
   assert.match(odds, /export async function GET\(/);
+});
+
+
+test('Top Picks distinguish wrong-league, mixed and verified-empty provider responses', () => {
+  const sportKey = 'icehockey_liiga';
+  const right = { id: 'correct', sport_key: sportKey };
+  const wrong = { id: 'wrong', sport_key: 'icehockey_nhl' };
+  const mixed = scopeLeagueFixtures([wrong, null, right], sportKey);
+  assert.deepEqual(mixed.fixtures, [right]);
+  assert.equal(mixed.wrongLeagueOnly, false);
+  assert.equal(marketCoverage([{ ok: true, sportKey, ...mixed }]).partialUpstream, true);
+  assert.deepEqual(scopeLeagueFixtures([wrong, {}], sportKey), {
+    fixtures: [], wrongLeagueOnly: true, dataQualityPartial: false
+  });
+  assert.deepEqual(scopeLeagueFixtures([], sportKey), {
+    fixtures: [], wrongLeagueOnly: false, dataQualityPartial: false
+  });
+  assert.match(topPicks, /scopeLeagueFixtures\(providerGames, league\)/);
+  assert.match(topPicks, /if \(scoped\.wrongLeagueOnly\) return unavailable\("invalid-provider-league"/);
 });

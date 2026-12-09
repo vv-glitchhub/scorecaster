@@ -1,6 +1,6 @@
 import { SPORTS } from "../../../lib/sports";
 import { GET as getOddsRoute } from "../odds/route";
-import { directoryFixtures, marketCoverage } from "../../../lib/live-market-availability.mjs";
+import { directoryFixtures, marketCoverage, scopeLeagueFixtures } from "../../../lib/live-market-availability.mjs";
 import { createTopPicksFromGames } from "../../../lib/scorecaster-engine";
 import { enrichPickWithLiveIntelligence } from "../../../lib/agent-intelligence-loader";
 import { attachOwnedDecisionEvidenceBatch } from "../../../lib/owned-decision-evidence-v1";
@@ -435,7 +435,9 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
     }
 
     const providerGames = getGamesFromResponse(data);
-    const structurallyValid = providerGames.filter((game) =>
+    const scoped = scopeLeagueFixtures(providerGames, league);
+    if (scoped.wrongLeagueOnly) return unavailable("invalid-provider-league", response.status);
+    const structurallyValid = scoped.fixtures.filter((game) =>
       isUsableLiveFixture(game, {
         now,
         maxFutureHours: PROVIDER_MAX_FUTURE_HOURS
@@ -446,7 +448,7 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
     );
 
     const fixtures = directoryFixtures(nearTermGames, league, findLeagueTitle(league));
-    if (directory) return { ok: true, sportKey: league, fixtures, picks: [], providerGames: providerGames.length, acceptedGames: fixtures.length };
+    if (directory) return { ok: true, sportKey: league, dataQualityPartial: scoped.dataQualityPartial, fixtures, picks: [], providerGames: providerGames.length, acceptedGames: fixtures.length };
     // An event drill-down must not depend on making the league top 24.
     const analysisGames = eventId ? nearTermGames.filter((game) => String(game.id) === eventId) : nearTermGames;
     const picks = TOP_PICK_MARKETS.flatMap((marketKey) =>
@@ -472,6 +474,7 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
       ok: true,
       sportKey: league,
       marketFallback: data.marketFallback === true,
+      dataQualityPartial: scoped.dataQualityPartial,
       fixtures,
       picks,
       providerGames: providerGames.length,
