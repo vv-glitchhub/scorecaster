@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 function Badge({ children, tone = "neutral" }) {
   const classes = {
@@ -67,52 +67,79 @@ export default function DataCollectorClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const load = useCallback(async () => {
+  const [reloadId, setReloadId] = useState(0);
+  const [recordsAvailable, setRecordsAvailable] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/collector/sources", { cache: "no-store", signal: controller.signal })
+      .then(async (reply) => {
+        if (!reply.ok) return;
+        const registry = await reply.json();
+        if (!controller.signal.aborted && registry?.ok === true && Array.isArray(registry.sources)) {
+          setSources(registry);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { cache: "no-store", signal: controller.signal };
     setLoading(true);
     setError("");
-    try {
-      const query = new URLSearchParams({ hours, limit: "1000", bucketMinutes: hours === "24" ? "30" : "60", eventLimit: "100" });
-      if (sport) query.set("sport", sport);
-      if (metric) query.set("metric", metric);
-      if (sourceId) query.set("sourceId", sourceId);
-      const [sourceResponse, healthResponse, dataResponse] = await Promise.all([
-        fetch("/api/collector/sources", { cache: "no-store" }),
-        fetch("/api/collector/health", { cache: "no-store" }),
-        fetch(`/api/collector?${query.toString()}`, { cache: "no-store" })
-      ]);
-      const [sourcePayload, healthPayload, dataPayload] = await Promise.all([
-        sourceResponse.json(),
-        healthResponse.json(),
-        dataResponse.json()
-      ]);
-      setSources(sourcePayload);
-      setHealth(healthPayload);
-      setPayload({
-        records: Array.isArray(dataPayload.records) ? dataPayload.records : [],
-        insights: dataPayload.insights || null
-      });
-      if (!sourcePayload.ok) setError(sourcePayload.error || "Source registry unavailable");
-      else if (!dataPayload.ok) setError(dataPayload.error || "Collector data unavailable");
-    } catch {
-      setError("Collector data could not be loaded.");
-    } finally {
-      setLoading(false);
+    setHealth(null);
+    setRecordsAvailable(false);
+
+    async function load() {
+      try {
+        const healthResponse = await fetch("/api/collector/health", options);
+        const healthPayload = await healthResponse.json();
+        if (controller.signal.aborted) return;
+        setHealth(healthPayload);
+        if (healthPayload?.migrationActive !== true) {
+          setError(healthPayload?.status === "database-blocked"
+            ? "Keräimen tietokantaan ei saada yhteyttä. Havaintojen ja hälytysten tilaa ei voitu tarkistaa."
+            : "Keräimen tilaa ei voitu varmistaa. Havaintoja ei haettu.");
+          return;
+        }
+
+        const query = new URLSearchParams({ hours, limit: "1000", bucketMinutes: hours === "24" ? "30" : "60", eventLimit: "100" });
+        if (sport) query.set("sport", sport);
+        if (metric) query.set("metric", metric);
+        if (sourceId) query.set("sourceId", sourceId);
+        const dataResponse = await fetch(`/api/collector?${query.toString()}`, options);
+        const dataPayload = await dataResponse.json();
+        if (controller.signal.aborted) return;
+        if (!dataResponse.ok || dataPayload?.ok !== true || !Array.isArray(dataPayload.records)) {
+          setError("Keräimen havainnot eivät ole saatavilla. Tätä ei voi tulkita tyhjäksi tulokseksi.");
+          return;
+        }
+        setPayload({ records: dataPayload.records, insights: dataPayload.insights || null });
+        setRecordsAvailable(true);
+      } catch {
+        if (!controller.signal.aborted) setError("Keräimen tietojen haku epäonnistui.");
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
     }
-  }, [hours, sport, metric, sourceId]);
+    load();
+    return () => controller.abort();
+  }, [hours, sport, metric, sourceId, reloadId]);
 
-  useEffect(() => { load(); }, [load]);
-
-  const records = payload.records;
-  const insights = payload.insights;
+  const records = recordsAvailable ? payload.records : [];
+  const insights = recordsAvailable ? payload.insights : null;
   const coverage = insights?.coverage || { totals: {}, sports: [] };
   const sourceQuality = insights?.sourceQuality || [];
   const incidents = insights?.incidents || [];
   const events = insights?.events || [];
   const timeSeries = insights?.timeSeries || [];
+  const healthLabel = health?.status === "database-blocked" ? "Tietokanta ei ole käytettävissä" : health?.status || (loading ? "Tarkistetaan" : "Ei tietoa");
   const healthTone = health?.status === "healthy" ? "good" : health?.status === "not-activated" ? "warn" : "bad";
-  const sports = useMemo(() => [...new Set(records.map((row) => row.sport).filter(Boolean))].sort(), [records]);
-  const metrics = useMemo(() => [...new Set(records.map((row) => row.metric).filter(Boolean))].sort(), [records]);
-  const sourceIds = useMemo(() => [...new Set(records.map((row) => row.sourceId).filter(Boolean))].sort(), [records]);
+  const sports = useMemo(() => [...new Set(payload.records.map((row) => row.sport).filter(Boolean))].sort(), [payload.records]);
+  const metrics = useMemo(() => [...new Set(payload.records.map((row) => row.metric).filter(Boolean))].sort(), [payload.records]);
+  const sourceIds = useMemo(() => [...new Set(payload.records.map((row) => row.sourceId).filter(Boolean))].sort(), [payload.records]);
   const selectedEvent = useMemo(() => events.find((event) => event.eventId === selectedEventId) || events[0] || null, [events, selectedEventId]);
   const selectedRecords = useMemo(() => selectedEvent ? records.filter((row) => row.eventId === selectedEvent.eventId) : [], [records, selectedEvent]);
   const exportQuery = useMemo(() => {
@@ -135,15 +162,15 @@ export default function DataCollectorClient() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Badge tone={healthTone}>{health?.status || (loading ? "loading" : "unknown")}</Badge>
+            <Badge tone={healthTone}>{healthLabel}</Badge>
             <Badge tone="good">paper-only</Badge>
             <Badge tone="neutral">publishable-only API</Badge>
           </div>
         </div>
-        <div className="mt-7 text-cyan-300"><Sparkline points={timeSeries} /></div>
+        {timeSeries.length ? <div className="mt-7 text-cyan-300"><Sparkline points={timeSeries} /></div> : null}
       </section>
 
-      {error ? <div className="rounded-2xl border border-rose-400/30 bg-rose-400/10 p-4 text-rose-100">{error}</div> : null}
+      {error ? <div role="status" className="rounded-2xl border border-rose-400/30 bg-rose-400/10 p-4 text-rose-100">{error}</div> : null}
 
       <section className="rounded-3xl border border-white/10 bg-slate-950/70 p-5 sm:p-7">
         <div className="grid gap-3 md:grid-cols-4">
@@ -169,8 +196,8 @@ export default function DataCollectorClient() {
           </label>
         </div>
         <div className="mt-4 flex flex-wrap gap-3">
-          <button onClick={load} className="rounded-xl border border-cyan-300/30 bg-cyan-300/10 px-4 py-2 text-sm font-semibold text-cyan-100 hover:bg-cyan-300/20">Päivitä analyysi</button>
-          <a href={`/api/collector/export?${exportQuery}`} className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-white/10">Lataa CSV</a>
+          <button type="button" disabled={loading} onClick={() => setReloadId(current => current + 1)} className="rounded-xl border border-cyan-300/30 bg-cyan-300/10 px-4 py-2 text-sm font-semibold text-cyan-100 hover:bg-cyan-300/20">Päivitä analyysi</button>
+          {recordsAvailable ? <a href={`/api/collector/export?${exportQuery}`} className="rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-white/10">Lataa CSV</a> : null}
         </div>
       </section>
 
@@ -180,7 +207,7 @@ export default function DataCollectorClient() {
         <Stat label="Lajit" value={coverage.totals?.sports} />
         <Stat label="Mittarit" value={coverage.totals?.metrics} />
         <Stat label="Lähteet" value={coverage.totals?.sources} />
-        <Stat label="24 h ajot" value={health?.last24Hours?.runs} detail={`${health?.last24Hours?.records ?? 0} riviä`} />
+        <Stat label="24 h ajot" value={health?.last24Hours?.runs} detail={Number.isFinite(health?.last24Hours?.records) ? `${health.last24Hours.records} riviä` : undefined} />
       </section>
 
       <section className="grid gap-6 lg:grid-cols-[1.2fr_1fr]">
@@ -189,7 +216,8 @@ export default function DataCollectorClient() {
           <p className="mt-1 text-sm text-slate-400">Tuoreus-, trust-, confidence- ja yhden lähteen riippuvuushälytykset.</p>
           <div className="mt-5 space-y-3">
             {incidents.map((incident) => <article key={incident.code} className="rounded-2xl border border-white/10 bg-white/[0.03] p-4"><div className="flex flex-wrap items-center gap-2"><Badge tone={incidentTone(incident.severity)}>{incident.severity}</Badge><h3 className="font-semibold text-white">{incident.title}</h3></div><p className="mt-2 text-sm leading-6 text-slate-300">{incident.detail}</p></article>)}
-            {!incidents.length ? <div className="rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4 text-sm text-emerald-100">Ei aktiivisia Collector-incidenttejä.</div> : null}
+            {Array.isArray(insights?.incidents) && !incidents.length ? <div className="rounded-2xl border border-emerald-400/20 bg-emerald-400/10 p-4 text-sm text-emerald-100">Ei aktiivisia Collector-incidenttejä.</div> : null}
+            {!loading && !Array.isArray(insights?.incidents) ? <p className="text-sm text-slate-400">Hälytysten tila ei ole tiedossa.</p> : null}
           </div>
         </div>
         <div className="rounded-3xl border border-white/10 bg-slate-950/70 p-5 sm:p-7">
