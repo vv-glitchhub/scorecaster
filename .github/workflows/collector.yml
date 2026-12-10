@@ -50,18 +50,17 @@ jobs:
         id: freshness
         shell: bash
         run: |
+          freshness_body=$(mktemp)
+          trap 'rm -f -- "$freshness_body"' EXIT
           status=$(curl --silent --show-error \
             --retry 1 \
             --max-time 30 \
-            -o /tmp/freshness.json \
+            -o "$freshness_body" \
             -w "%{http_code}" \
-            "$SCORECASTER_URL/api/unified-data/freshness" || true)
+            "$SCORECASTER_URL/api/unified-data/freshness") || status=000
           required=true
-          if [ "$status" = "200" ] && [ -s /tmp/freshness.json ]; then
-            ok=$(jq -r '.ok // false' /tmp/freshness.json 2>/dev/null || echo false)
-            if [ "$ok" = "true" ]; then
-              required=$(jq -r '.protectedWorkerRequired // true' /tmp/freshness.json 2>/dev/null || echo true)
-            fi
+          if [ "$status" = "200" ] && jq -es 'length == 1 and (.[0] | type == "object" and .ok == true and .protectedWorkerRequired == false)' "$freshness_body" >/dev/null 2>&1; then
+            required=false
           fi
           echo "required=$required" >> "$GITHUB_OUTPUT"
           if [ "$required" = "true" ]; then
