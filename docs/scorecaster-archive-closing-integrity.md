@@ -48,6 +48,25 @@ IDs and changes to a source timestamp or snapshot price were detected even
 with matching counts. This does not certify a production archive.
 
 
+## Shared snapshot alternative: synthetic rehearsal only
+
+A separate PostgreSQL 17 rehearsal exercised a custom archive and its
+provenance manifest while a writer committed a price and observation-time
+change. Both reads used one [exported PostgreSQL snapshot](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION).
+The isolated restore matched the shared manifest; a separately timed dump
+had the same row counts but failed the snapshot and observation fingerprints.
+
+For a reviewed implementation, keep the read-only export transaction open
+until the manifest and [custom-format dump](https://www.postgresql.org/docs/17/app-pgdump.html)
+finish. Import the snapshot in the manifest transaction immediately after
+`BEGIN`, before its first read; pass the same snapshot to `pg_dump --snapshot`.
+Use the same database and a connection that keeps the export session
+open. The linked standalone script does not import a snapshot by itself,
+and the existing backup runbook does not coordinate these sessions.
+This rehearsal did not cover a managed Supabase connection, concurrent
+schema changes, or full Auth/Storage recovery. Do not treat it as a tested
+production backup or use it to authorize retention.
+
 ## Account and paper-history recovery gate
 
 This check and the public-schema archive are **not a full Supabase backup**.
