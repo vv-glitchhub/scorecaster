@@ -18,6 +18,8 @@ import {
 
 const ALL_LEAGUES = SPORTS.flatMap((group) => group.leagues);
 const TOP_PICK_MARKETS = ["h2h", "spreads", "totals"];
+const LIIGA = "icehockey_finland_liiga";
+const REGULATION_UNVERIFIED = "regulation-market-unverified";
 const ANALYSIS_WINDOW_HOURS = 24 * 7;
 const FEATURED_WINDOW_HOURS = 72;
 const PROVIDER_MAX_FUTURE_HOURS = 24 * 45;
@@ -418,6 +420,9 @@ function parseLeagues(searchParams, now = Date.now()) {
 
 async function loadLeague(origin, league, now, { directory = false, eventId = "" } = {}) {
   const unavailable = (errorCode, httpStatus = null) => ({ ok: false, sportKey: league, errorCode, httpStatus, picks: [], fixtures: [], providerGames: 0, acceptedGames: 0 });
+  // The generic two-way engine cannot verify Liiga's 60-minute 1X2 market.
+  // Keep the fixture directory available without requesting or ranking those odds.
+  if (!directory && league === LIIGA) return unavailable(REGULATION_UNVERIFIED);
   try {
     const markets = directory ? "h2h" : TOP_PICK_MARKETS.join(",");
     // Invoke the existing validated odds route in-process. Protected preview
@@ -534,7 +539,13 @@ export async function GET(request) {
   const leagueResults = await Promise.all(leagues.map((league) => loadLeague(origin, league, now, { directory: view === "directory", eventId })));
   const coverage = marketCoverage(leagueResults);
   if (coverage.allUnavailable) {
-    return Response.json({ ok: false, error: "Live market data is temporarily unavailable", errorCode: "market-data-unavailable", ...coverage, data: [], events: [], paperOnly: true }, { status: 503, headers: CACHE_HEADERS });
+    const regulationUnverified = leagueResults.every((result) => result.errorCode === REGULATION_UNVERIFIED);
+    return Response.json({
+      ok: false,
+      error: regulationUnverified ? "Liiga 60-minute market has not been verified" : "Live market data is temporarily unavailable",
+      errorCode: regulationUnverified ? REGULATION_UNVERIFIED : "market-data-unavailable",
+      ...coverage, data: [], events: [], paperOnly: true
+    }, { status: 503, headers: CACHE_HEADERS });
   }
   if (view === "directory") {
     const events = leagueResults.flatMap(result => result.fixtures).sort((a, b) => Date.parse(a.commenceTime) - Date.parse(b.commenceTime));
