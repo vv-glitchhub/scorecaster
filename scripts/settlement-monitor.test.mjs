@@ -47,6 +47,7 @@ test("manual and background settlement use the same bounded score provider", asy
   assert.match(provider, /cache: "no-store"/);
   assert.match(manualRoute, /import \{ loadScoreEventBatch \} from/);
   assert.match(manualRoute, /loadScoreEventBatch\(nextSports\)/);
+  assert.match(manualRoute, /scoreSourceUpdatedAt: settlement\.scoreSourceUpdatedAt/);
   assert.doesNotMatch(manualRoute, /api\.the-odds-api\.com|URLSearchParams\(\{\s*apiKey/i);
 });
 
@@ -186,6 +187,8 @@ test("worker reads one quota response at a time and does not overwrite a newer p
   assert.equal(admin.items.get("a").raw_pick.closingAudit,"new-evidence");
   assert.equal(admin.items.get("b").status,"won");
   assert.equal(admin.items.get("b").raw_pick.closingAudit,"old-b");
+  assert.equal(admin.items.get("b").raw_pick.scoreSourceUpdatedAt,now.toISOString());
+  assert.equal(admin.items.get("b").raw_pick.completedAt,null);
   assert.equal(result.settledBets,1);
   assert.equal(result.notUpdated,1);
   assert.equal(result.updateFailures,0);

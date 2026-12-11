@@ -187,3 +187,49 @@ test("kickoff-dependent score matching rejects missing, ambiguous or conflicting
   // A legacy pick with a definite event ID did not record a kickoff.
   assert.equal(findScoreEventForBet(base, [event]), event);
 });
+
+test("uses a canonical post-kickoff score update, never a guessed completion time", () => {
+  const event = completedEvent({ last_update: "2026-07-16T00:00:00+03:00" });
+  const result = settlePaperBetFromScore(paperBet(), event, { checkedAt: Date.parse("2026-07-15T21:00:00Z") });
+  assert.equal(result?.scoreSourceUpdatedAt, "2026-07-15T21:00:00.000Z");
+  assert.equal(result?.completedAt, null);
+  const checkedAt = Date.parse("2026-07-15T21:00:00Z");
+  for (const last_update of [null, "", "2026-07-15T21:00:00", "2026-07-15T18:00:00Z",
+    "2026-07-15T17:59:59Z", "2026-07-15T21:00:01Z", "2026-02-31T21:00:00Z"]) {
+    assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({ last_update }), { checkedAt }), null);
+  }
+  assert.equal(settlePaperBetFromScore(paperBet(), completedEvent({ commence_time: null })), null);
+});
+
+test("a completed tie does not assign a generic team selection a loss or a push", () => {
+  const event = completedEvent({ sport_key:"soccer_epl",
+    scores: [{name:"Tampere Lynx",score:2},{name:"Helsinki Bears",score:2}] });
+  for (const label of ["Tampere Lynx","Helsinki Bears"]) {
+    assert.equal(settlePaperBetFromScore(paperBet({label,sport:"soccer_epl",market:"h2h"}),event),null);
+  }
+  assert.equal(settlePaperBetFromScore(paperBet({label:"Draw",sport:"soccer_epl",market:"h2h"}),event)?.status,"won");
+});
+
+test("conflicting saved event IDs or extra score rows do not qualify for settlement", () => {
+  const event=completedEvent();
+  for (const bet of [
+    paperBet({event_id:"wrong-event"}),
+    paperBet({eventId:"wrong-event"}),
+    paperBet({raw_pick:{eventId:123}}),
+    paperBet({client_ref:"ffffffffffffffffffffffffffffffff-h2h-Tampere Lynx"}),
+  ]) {
+    assert.equal(findScoreEventForBet(bet,[event]),null);
+    assert.equal(settlePaperBetFromScore(bet,event),null);
+  }
+  assert.equal(settlePaperBetFromScore(paperBet(),completedEvent({scores:[...event.scores,{name:"Unknown Team",score:0}]})),null);
+});
+
+test("blank, coerced, malformed and overflowing paper amounts do not become settlements", () => {
+  for (const stake of [null, "", " ", false, [], "0x10", "1e2"]) {
+    assert.equal(settlePaperBetFromScore(paperBet({stake}),completedEvent()),null);
+  }
+  assert.equal(settlePaperBetFromScore(paperBet({odds:"0x10"}),completedEvent()),null);
+  assert.equal(settlePaperBetFromScore(paperBet({odds:Number.MAX_VALUE,stake:10}),completedEvent()),null);
+  assert.equal(settlePaperBetFromScore(paperBet({odds:"2.10",stake:"10.5"}),completedEvent())?.profit,11.55);
+  assert.equal(settlePaperBetFromScore(paperBet({stake:0}),completedEvent())?.profit,0);
+});

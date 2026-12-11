@@ -99,6 +99,7 @@ export async function POST(request) {
       settlementMonitorVersion: "manual-settlement-v1",
       settledAt,
       completedAt: settlement.completedAt,
+      scoreSourceUpdatedAt: settlement.scoreSourceUpdatedAt,
       finalScore: settlement.finalScore
     };
 
