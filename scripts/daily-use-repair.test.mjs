@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { directoryFixtures, marketCoverage, loadAvailableBatches } from "../lib/live-market-availability.mjs";
+import { directoryFixtures, marketCoverage, loadAvailableBatches, scopeLeagueFixtures } from "../lib/live-market-availability.mjs";
+import { LIIGA_DIRECTORY_LEAGUE as LIIGA, normalizeLiigaDirectory } from "../lib/liiga-fixture-directory.mjs";
+import { oddsProviderSport } from "../lib/odds-provider-league.mjs";
+import { filterUpcomingPicks, isUsableLiveFixture } from "../lib/fixture-integrity.mjs";
 import { safeNextPath, loginHref } from "../lib/auth-navigation.mjs";
 import { readEventFilters, eventFiltersHref } from "../lib/event-browser-filters.mjs";
 import { buildGameCenterEvents, filterGameCenterEvents, summarizeGameCenter } from "../lib/game-center-v1.mjs";
@@ -10,9 +13,11 @@ import { addTrackedBet, clearTrackedBets, deleteTrackedBet, getTrackedBets, read
 
 const read = path => readFile(new URL("../" + path, import.meta.url), "utf8");
 const fixture = (id, overrides = {}) => ({
-  id, home_team: "North " + id, away_team: "South " + id,
+  id, sport_key: "soccer_epl", home_team: "North " + id, away_team: "South " + id,
   commence_time: new Date(Date.now() + 3600000).toISOString(),
-  bookmakers: [], ...overrides
+  bookmakers: [{ key: "fixture-book", markets: [{ key: "h2h", outcomes: [
+    { name: "North " + id, price: 2.1 }, { name: "South " + id, price: 1.8 }
+  ] }] }], ...overrides
 });
 
 test("the directory includes all 140 fixtures without turning unreviewed games into recommendations", () => {
@@ -138,17 +143,20 @@ test("local history preserves malformed bytes and saves a verified settlement in
 
 // Exercise the actual route code with deterministic external provider adapters.
 // No network, credentials or live odds are involved in these route regressions.
-async function routeHarness(provider) {
+async function routeHarness(provider, scheduleRows = []) {
   const source = (await read("app/api/top-picks/route.js")).replace(/^import[\s\S]*?;\s*/gm, "").replace("export async function GET", "async function GET");
-  const calls = { analysis: [], enrichment: 0, requests: [] };
+  const calls = { analysis: [], enrichment: 0, requests: [], schedule: 0 };
   const dependencies = {
-    SPORTS: [{ leagues: [{ key: "soccer_epl", title: "Premier League" }, { key: "baseball_mlb", title: "MLB" }] }],
-    directoryFixtures, marketCoverage,
-    isSupportedMarketLeague: key => ["soccer_epl", "baseball_mlb"].includes(key),
+    SPORTS: [{ leagues: [{ key: "soccer_epl", title: "Premier League" }, { key: "baseball_mlb", title: "MLB" }, { key: LIIGA, title: "Liiga" }] }],
+    directoryFixtures, marketCoverage, scopeLeagueFixtures, LIIGA,
+    fetchLiigaDirectory: async ({ now, hours, leagueTitle }) => {
+      calls.schedule += 1;
+      return normalizeLiigaDirectory(scheduleRows, { now, hours, leagueTitle });
+    },
+    isSupportedMarketLeague: key => ["soccer_epl", "baseball_mlb", LIIGA].includes(key),
     marketSeason: () => "transition",
     topPicksDefaultLeagues: () => ["soccer_epl", "baseball_mlb"],
-    isUsableLiveFixture: game => Boolean(game.id && game.home_team && game.away_team && Date.parse(game.commence_time) > Date.now()),
-    filterUpcomingPicks: (picks, hours, now) => picks.filter(pick => Date.parse(pick.commenceTime) > now && Date.parse(pick.commenceTime) <= now + hours * 3600000),
+    isUsableLiveFixture, filterUpcomingPicks,
     createTopPicksFromGames: ({ games, marketKey, limit }) => {
       calls.analysis.push(games.map(game => game.id));
       return games.slice(0, limit).map(game => ({
@@ -177,6 +185,38 @@ test("directory route returns every verified fixture and skips all model enrichm
   assert.equal(calls.enrichment, 0);
   assert.equal(calls.analysis.length, 0);
   assert.ok(calls.requests.every(url => new URL(url).searchParams.get("markets") === "h2h"));
+});
+
+test("directory rejects fixtures attributed only to another league", async () => {
+  const { GET, calls } = await routeHarness(async () =>
+    Response.json({ ok: true, source: "live", data: [fixture("wrong", { sport_key: "baseball_mlb" })] }));
+  const response = await GET(new Request("https://scorecaster.test/api/top-picks?sports=soccer_epl&view=directory"));
+  const payload = await response.json();
+  assert.equal(response.status, 503);
+  assert.deepEqual(payload.events, []);
+  assert.deepEqual(payload.unavailableLeagues, [{ sportKey: "soccer_epl", reason: "invalid-provider-league" }]);
+  assert.equal(calls.analysis.length, 0);
+});
+
+test("Liiga schedule-only fixtures cannot become recommendations or call the odds adapter", async () => {
+  const { GET, calls } = await routeHarness(async () => { throw new Error("Unexpected odds request"); }, [
+    fixture("scheduled", { sport_key: oddsProviderSport(LIIGA), bookmakers: [] })
+  ]);
+  const url = "https://scorecaster.test/api/top-picks?sports=" + LIIGA;
+  const directory = await GET(new Request(url + "&view=directory"));
+  const payload = await directory.json();
+  assert.equal(directory.status, 200);
+  assert.equal(payload.source, "provider-fixture-directory");
+  assert.equal(payload.events.length, 1);
+  assert.equal(payload.events[0].scheduleOnly, true);
+  assert.equal(payload.events[0].bookmakerCount, null);
+  assert.deepEqual(payload.data, []);
+  const analysis = await GET(new Request(url + "&eventId=scheduled"));
+  const refused = await analysis.json();
+  assert.equal(analysis.status, 503);
+  assert.equal(refused.errorCode, "regulation-market-unverified");
+  assert.deepEqual(refused.data, []);
+  assert.deepEqual(calls, { analysis: [], enrichment: 0, requests: [], schedule: 1 });
 });
 
 test("event drill-down analyzes an event outside the old 24/36-item ranking cap", async () => {
