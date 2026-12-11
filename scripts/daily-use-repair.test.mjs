@@ -6,7 +6,7 @@ import { safeNextPath, loginHref } from "../lib/auth-navigation.mjs";
 import { readEventFilters, eventFiltersHref } from "../lib/event-browser-filters.mjs";
 import { buildGameCenterEvents, filterGameCenterEvents, summarizeGameCenter } from "../lib/game-center-v1.mjs";
 import { fetchJson } from "../lib/client-request.mjs";
-import { getTrackedBets, saveTrackedBets, settleTrackedBet } from "../lib/tracking-storage.js";
+import { addTrackedBet, clearTrackedBets, deleteTrackedBet, getTrackedBets, readTrackedHistory, saveTrackedBets, settleTrackedBet, updateClosingOdds } from "../lib/tracking-storage.js";
 
 const read = path => readFile(new URL("../" + path, import.meta.url), "utf8");
 const fixture = (id, overrides = {}) => ({
@@ -91,29 +91,49 @@ test("cancelled requests retain cancellation and do not return a result", async 
   await assert.rejects(fetchJson("/api/top-picks", { signal: controller.signal }), error => error.name === "AbortError");
 });
 
-test("local history ignores malformed storage and saves settlement with closing odds in one write", t => {
+test("local history preserves malformed bytes and saves a verified settlement in one write", t => {
   let value = '{"unexpected":true}';
-  let writes = 0;
+  let writes = 0, deletes = 0;
   const oldWindow = globalThis.window, oldStorage = globalThis.localStorage;
   globalThis.window = {};
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
     getItem: () => value,
-    setItem: (_key, next) => { value = next; writes += 1; }
+    setItem: (_key, next) => { value = next; writes += 1; },
+    removeItem: () => { value = null; deletes += 1; }
   } });
   t.after(() => {
     if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow;
     if (oldStorage === undefined) delete globalThis.localStorage; else Object.defineProperty(globalThis, "localStorage", { configurable: true, value: oldStorage });
   });
-  assert.deepEqual(getTrackedBets(), []);
-  value = '[null, 4, {"id":"pick","result":"pending"}]';
-  assert.equal(getTrackedBets().length, 1);
+  for (const raw of [value, '[not-json', '[null, 4, {"id":"pick","result":"pending"}]', '[{"id":"same"},{"id":"same"}]', '']) {
+    value = raw;
+    assert.deepEqual(getTrackedBets(), []);
+    assert.deepEqual(readTrackedHistory(), { status: "incomplete", bets: [], original: raw });
+    for (const mutate of [
+      () => saveTrackedBets([]), () => settleTrackedBet("pick", "win"), () => addTrackedBet({ id: "new" }),
+      () => updateClosingOdds("pick", 1.8), () => deleteTrackedBet("pick"), () => clearTrackedBets(),
+    ]) assert.throws(mutate, { code: "LOCAL_HISTORY_PROTECTED" });
+    assert.equal(value, raw);
+  }
+  assert.equal(writes + deletes, 0);
+  value = '[{"id":"pick","result":"pending","custom":"untouched"}]';
+  assert.equal(readTrackedHistory().status, "ready");
   settleTrackedBet("pick", "win", { closingOdds: 1.95 });
   assert.equal(writes, 1);
   assert.equal(getTrackedBets()[0].closingOdds, 1.95);
   assert.equal(getTrackedBets()[0].result, "win");
+  assert.equal(getTrackedBets()[0].custom, "untouched");
+  const oldOriginal = value;
+  value = '[{"id":"pick"},{"id":"new-tab"}]';
+  assert.throws(() => clearTrackedBets(oldOriginal), { code: "LOCAL_HISTORY_CHANGED" });
+  assert.equal(deletes, 0);
+  value = oldOriginal;
   globalThis.localStorage.setItem = () => { throw new Error("Storage full"); };
   assert.throws(() => saveTrackedBets([]), /Storage full/);
   assert.equal(getTrackedBets().length, 1);
+  globalThis.localStorage.getItem = () => { throw new Error("Denied"); };
+  assert.deepEqual(readTrackedHistory(), { status: "unavailable", bets: [], original: null });
+  assert.throws(() => saveTrackedBets([]), { code: "LOCAL_HISTORY_PROTECTED" });
 });
 
 // Exercise the actual route code with deterministic external provider adapters.

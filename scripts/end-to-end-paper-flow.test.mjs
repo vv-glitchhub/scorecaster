@@ -43,7 +43,7 @@ test("My picks is cloud-first with authenticated settlement and a local fallback
   ]);
   assert.match(tracking, /fetch\("\/api\/cloud\/bets", \{ cache: "no-store", signal:/);
   assert.match(tracking, /betsResponse\.status === 401/);
-  assert.match(tracking, /setStorageMode\("local"\)/);
+  assert.match(tracking, /setStorageMode\(local\.status === "ready" \? "local" : "local-protected"\)/);
   assert.match(tracking, /method: "PATCH"/);
   assert.match(tracking, /method: "DELETE"/);
   assert.match(tracking, /\/api\/cloud\/bets\/settle/);

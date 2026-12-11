@@ -160,58 +160,67 @@ export default function AgentClient() {
   function addPickToTracking(pick) {
     if (pick.decision !== "PLAY" || pick.suggestedStake <= 0) return;
 
-    addTrackedBet({
-      eventId: pick.gameId || pick.eventId || pick.id,
-      match: pick.match || `${pick.homeTeam || ""} vs ${pick.awayTeam || ""}`,
-      homeTeam: pick.homeTeam,
-      awayTeam: pick.awayTeam,
-      selection: pick.selection,
-      odds: pick.odds,
-      bookmaker: pick.bookmaker,
-      edge: pick.edge,
-      ev: pick.ev,
-      confidence: pick.confidence,
-      modelProbability: pick.independentModelProbability ?? null,
-      marketProbability: pick.consensusProbability ?? pick.marketProbability,
-      fairOdds: pick.fairOdds,
-      stake: pick.suggestedStake,
-      bankroll,
-      riskProfile: pick.riskProfile || riskProfile,
-      riskPolicy: pick.riskPolicy || portfolio.riskPolicy,
-      probabilityAdjustedByRisk: false,
-      kellyMode: "agent-v11-shadow-governed-risk-profile",
-      source: "scorecaster-agent-v11-model-lab",
-      modelMode: pick.independentModelProbability == null ? "market-consensus-agent-stress" : "independent-model",
-      sportKey: pick.sportKey,
-      marketKey: pick.marketKey || pick.market,
-      league: pick.league,
-      leagueTitle: pick.leagueTitle,
-      decision: pick.decision,
-      decisionReason: pick.decisionReason,
-      trustScore: pick.trustScore,
-      robustnessScore: pick.robustnessScore,
-      learningSampleSize: modelLab.sampleSize || 0,
-      learningStatus: modelLab.status,
-      learningDriftStatus: modelLab.drift?.status,
-      challengerId: modelLab.challenger?.id || null,
-      probabilityAdjustedByLearning: false,
-      uncertaintyLower: pick.stressTest?.lower,
-      uncertaintyUpper: pick.stressTest?.upper,
-      downsideEv: pick.stressTest?.downsideEv,
-      minimumPlayOdds: pick.priceGuard?.minimumPlayOdds,
-      evidence: pick.evidence,
-      counterArguments: pick.counterArguments,
-      missingEvidence: pick.missingEvidence,
-      portfolioReason: pick.portfolioReason,
-      riskWarnings: [
-        "Agent V11 uses virtual paper tracking only.",
-        "The selected risk profile changes recommendation strictness and virtual sizing, not market probability, edge or EV.",
-        "The challenger remains in shadow mode and does not alter the production probability.",
-        "Critical drift freezes new PLAY exposure.",
-        "No result or profit is guaranteed."
-      ],
-      paperOnly: true
-    });
+    try {
+      addTrackedBet({
+        eventId: pick.gameId || pick.eventId || pick.id,
+        match: pick.match || `${pick.homeTeam || ""} vs ${pick.awayTeam || ""}`,
+        homeTeam: pick.homeTeam,
+        awayTeam: pick.awayTeam,
+        selection: pick.selection,
+        odds: pick.odds,
+        bookmaker: pick.bookmaker,
+        edge: pick.edge,
+        ev: pick.ev,
+        confidence: pick.confidence,
+        modelProbability: pick.independentModelProbability ?? null,
+        marketProbability: pick.consensusProbability ?? pick.marketProbability,
+        fairOdds: pick.fairOdds,
+        stake: pick.suggestedStake,
+        bankroll,
+        riskProfile: pick.riskProfile || riskProfile,
+        riskPolicy: pick.riskPolicy || portfolio.riskPolicy,
+        probabilityAdjustedByRisk: false,
+        kellyMode: "agent-v11-shadow-governed-risk-profile",
+        source: "scorecaster-agent-v11-model-lab",
+        modelMode: pick.independentModelProbability == null ? "market-consensus-agent-stress" : "independent-model",
+        sportKey: pick.sportKey,
+        marketKey: pick.marketKey || pick.market,
+        league: pick.league,
+        leagueTitle: pick.leagueTitle,
+        decision: pick.decision,
+        decisionReason: pick.decisionReason,
+        trustScore: pick.trustScore,
+        robustnessScore: pick.robustnessScore,
+        learningSampleSize: modelLab.sampleSize || 0,
+        learningStatus: modelLab.status,
+        learningDriftStatus: modelLab.drift?.status,
+        challengerId: modelLab.challenger?.id || null,
+        probabilityAdjustedByLearning: false,
+        uncertaintyLower: pick.stressTest?.lower,
+        uncertaintyUpper: pick.stressTest?.upper,
+        downsideEv: pick.stressTest?.downsideEv,
+        minimumPlayOdds: pick.priceGuard?.minimumPlayOdds,
+        evidence: pick.evidence,
+        counterArguments: pick.counterArguments,
+        missingEvidence: pick.missingEvidence,
+        portfolioReason: pick.portfolioReason,
+        riskWarnings: [
+          "Agent V11 uses virtual paper tracking only.",
+          "The selected risk profile changes recommendation strictness and virtual sizing, not market probability, edge or EV.",
+          "The challenger remains in shadow mode and does not alter the production probability.",
+          "Critical drift freezes new PLAY exposure.",
+          "No result or profit is guaranteed."
+        ],
+        paperOnly: true
+      });
+    } catch {
+      setMessage(tr({
+        fi: "Paperikohdetta ei tallennettu. Tarkista selaimen paperihistoria.",
+        en: "The paper pick was not saved. Check your browser history in Paper tracking.",
+        es: "No se guardó el pronóstico. Revisa el historial local en el seguimiento."
+      }));
+      return;
+    }
 
     const trackedBets = getTrackedBets();
     setHistory(trackedBets);
