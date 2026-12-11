@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { parseManualVeikkausDecimal } from "../../lib/veikkaus-intelligence-v1.mjs";
+import { fixedOddsBreakEven, parseManualVeikkausDecimal } from "../../lib/veikkaus-intelligence-v1.mjs";
 import { useLanguage } from "../components/LanguageProvider";
 import { PageHero, SectionHeader } from "../components/ProductUI";
 
@@ -33,6 +33,8 @@ export default function VeikkausIntelligenceClient() {
   const [scoreResult, setScoreResult] = useState(null);
   const [marketResult, setMarketResult] = useState(null);
   const [error, setError] = useState("");
+  const breakEven = fixedOddsBreakEven(parseManualVeikkausDecimal(fixed.decimalOdds));
+  const matchingFixedResult = fixedResult?.input === JSON.stringify(fixed) ? fixedResult.analysis : null;
 
   async function analyze(mode, payload, setter) {
     setError("");
@@ -78,13 +80,17 @@ export default function VeikkausIntelligenceClient() {
           void analyze("fixed_odds", {
             decimalOdds: parseManualVeikkausDecimal(fixed.decimalOdds),
             modelProbability: parseManualVeikkausDecimal(fixed.modelProbability) / 100,
-          }, setFixedResult);
+          }, (analysis) => setFixedResult(analysis ? { analysis, input: JSON.stringify(fixed) } : null));
         }}>
           <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Veikkaus-kerroin", en: "Veikkaus odds", es: "Cuota Veikkaus" })}<input className="sc-input mt-2 w-full" inputMode="decimal" placeholder="2,90" value={fixed.decimalOdds} onChange={(event) => setFixed((current) => ({ ...current, decimalOdds: event.target.value }))} /></label>
-          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Mallin todennäköisyys %", en: "Model probability %", es: "Probabilidad del modelo %" })}<input className="sc-input mt-2 w-full" inputMode="decimal" placeholder="35" value={fixed.modelProbability} onChange={(event) => setFixed((current) => ({ ...current, modelProbability: event.target.value }))} /></label>
-          <div className="flex items-end"><button type="submit" className="sc-button-primary w-full">{tr({ fi: "Analysoi hinta", en: "Analyze price", es: "Analizar cuota" })}</button></div>
+          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Oma todennäköisyysarvio %", en: "Your probability estimate %", es: "Tu probabilidad estimada %" })}<input className="sc-input mt-2 w-full" inputMode="decimal" placeholder="35" value={fixed.modelProbability} onChange={(event) => setFixed((current) => ({ ...current, modelProbability: event.target.value }))} /></label>
+          <div className="flex items-end"><button type="submit" className="sc-button-primary w-full">{tr({ fi: "Vertaa omaa arviota", en: "Compare your estimate", es: "Compara tu estimación" })}</button></div>
         </form>
-        {fixedResult && <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><Metric label="Implied" value={percent(fixedResult.impliedProbability)} /><Metric label="Model" value={percent(fixedResult.modelProbability)} /><Metric label="Fair odds" value={number(fixedResult.fairOdds, 2)} /><Metric label="Edge" value={percent(fixedResult.edgeProbability)} /><Metric label="EV" value={percent(fixedResult.expectedValue)} /></div>}
+        {breakEven !== null && <div className="mt-5 grid gap-2 sm:grid-cols-2" aria-live="polite">
+          <Metric label={tr({ fi: "Kannattavuusraja", en: "Break-even probability", es: "Umbral de rentabilidad" })} value={percent(breakEven)} />
+          <p className="self-center text-sm text-[var(--sc-text-secondary)]">{tr({ fi: "Kertoimesta laskettu raja, ei ennuste. Vertailu ja odotusarvo vaativat oman todennäköisyysarvion.", en: "A threshold from the odds, not a prediction. Comparison and expected value require your own probability estimate.", es: "Umbral según la cuota, no un pronóstico. La comparación y el valor esperado requieren tu propia estimación." })}</p>
+        </div>}
+        {matchingFixedResult && <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Model" value={percent(matchingFixedResult.modelProbability)} /><Metric label="Fair odds" value={number(matchingFixedResult.fairOdds, 2)} /><Metric label="Edge" value={percent(matchingFixedResult.edgeProbability)} /><Metric label="EV" value={percent(matchingFixedResult.expectedValue)} /></div>}
       </section>
 
       <section className="sc-surface rounded-[1.65rem] p-5 sm:p-6">

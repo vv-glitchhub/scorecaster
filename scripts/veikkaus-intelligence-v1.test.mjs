@@ -6,6 +6,7 @@ import {
   analyzePoolPopularity,
   analyzeTulosvetoSelection,
   createVeikkausIntelligenceBoundary,
+  fixedOddsBreakEven,
   mapVeikkausMarketLabel,
   parseManualVeikkausDecimal,
   rankVakioMarks,
@@ -87,4 +88,15 @@ test("manual Veikkaus inputs accept spoken-local decimal punctuation without gue
   });
   assert.equal(analysis.impliedProbability, 0.344828);
   assert.equal(analysis.expectedValue, 0.0295);
+});
+
+test("break-even is a standalone price threshold, not a model or expected value", () => {
+  const result = fixedOddsBreakEven(2.9);
+  assert.equal(result, 1 / 2.9);
+  assert.equal(fixedOddsBreakEven(2), 0.5);
+  for (const invalid of ["2.90", null, undefined, true, NaN, Infinity, 1, 0, -2]) {
+    assert.equal(fixedOddsBreakEven(invalid), null);
+  }
+  assert.equal(analyzeFixedOddsSelection({ decimalOdds: 2.9, modelProbability: 0.35 }).impliedProbability, Number(result.toFixed(6)));
+  assert.throws(() => analyzeFixedOddsSelection({ decimalOdds: 2.9 }), /modelProbability/);
 });
