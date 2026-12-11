@@ -7,6 +7,7 @@ import {
   analyzeTulosvetoSelection,
   createVeikkausIntelligenceBoundary,
   mapVeikkausMarketLabel,
+  parseManualVeikkausDecimal,
   rankVakioMarks,
 } from "../lib/veikkaus-intelligence-v1.mjs";
 
@@ -69,4 +70,21 @@ test("Veikkaus Intelligence is explicitly paper-only and disconnected", () => {
     externalSourceConnected: false,
     purpose: "read_only_analysis_and_manual_snapshot_comparison",
   });
+});
+
+test("manual Veikkaus inputs accept spoken-local decimal punctuation without guessing", () => {
+  for (const odds of ["2,90", "2.90", "  2,90\u00a0"]) {
+    assert.equal(parseManualVeikkausDecimal(odds), 2.9);
+  }
+  assert.equal(parseManualVeikkausDecimal("0"), 0);
+  assert.equal(parseManualVeikkausDecimal("35,5"), 35.5);
+  for (const incomplete of ["", " ", "2,", "2.", "2,90.01", "2 90", "2e0", "0x2", "2,9%", Infinity, null, false, "9".repeat(400)]) {
+    assert.ok(Number.isNaN(parseManualVeikkausDecimal(incomplete)), String(incomplete));
+  }
+  const analysis = analyzeFixedOddsSelection({
+    decimalOdds: parseManualVeikkausDecimal("2,90"),
+    modelProbability: parseManualVeikkausDecimal("35,5") / 100,
+  });
+  assert.equal(analysis.impliedProbability, 0.344828);
+  assert.equal(analysis.expectedValue, 0.0295);
 });
