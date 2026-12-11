@@ -57,6 +57,16 @@ test("My picks is cloud-first with authenticated settlement and a local fallback
   assert.match(cloudRoute, /modelMode: cleanText/);
 });
 
+test("cloud-history outage gives a separate, read-only browser view on explicit request", async () => {
+  const tracking = await read("app/tracking/page.jsx");
+  assert.match(tracking, /setStorageMode\("unavailable"\); setMonitor\(null\);[\s\S]*?setBets\(\[\]\); setClosingDrafts\(\{\}\)/);
+  assert.match(tracking, /const visibleBets = showingOffline \? offlineBets : bets/);
+  assert.match(tracking, /onClick=\{openOfflineHistory\}/);
+  assert.match(tracking, /Only this browser’s paper picks are shown/);
+  assert.match(tracking, /!showingOffline \? <div className="mt-5 flex flex-col gap-2/);
+  assert.match(tracking, /if \(storageMode !== "cloud" \|\| loading \|\| busy\) return/);
+});
+
 test("paper coupons group existing paper picks without adding a new server or real-money surface", async () => {
   const [layout, coupons] = await Promise.all([
     read("app/tracking/layout.jsx"),

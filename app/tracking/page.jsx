@@ -6,6 +6,7 @@ import { useLanguage } from "../components/LanguageProvider";
 import { EmptyState, MetricTile, PageHero, SectionHeader, TrustBar } from "../components/ProductUI";
 import {
   readTrackedHistory,
+  TRACKING_STORAGE_KEY,
   settleTrackedBet,
   deleteTrackedBet,
   clearTrackedBets
@@ -96,6 +97,7 @@ async function payloadOf(response) {
 export default function TrackingPage() {
   const { tr, t, locale } = useLanguage();
   const [bets, setBets] = useState([]);
+  const [offlineBets, setOfflineBets] = useState(null);
   const portfolioRequest = useRef(null);
   const [filter, setFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState("newest");
@@ -124,6 +126,7 @@ export default function TrackingPage() {
     const controller = new AbortController();
     portfolioRequest.current = controller;
     if (!silent) setLoading(true);
+    setOfflineBets(null);
     setError("");
     try {
       const betsResponse = await fetch("/api/cloud/bets", { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) });
@@ -152,10 +155,39 @@ export default function TrackingPage() {
       const local = readTrackedHistory();
       setLocalHealth(local.status); setLocalCount(local.bets.length);
       setStorageMode("unavailable"); setMonitor(null);
-      setError(tr({ fi: "Pilvihistoriaa ei saatu ladattua. Aiemmin näkyneet tiedot säilyvät, mutta niitä ei voi muokata ennen uutta onnistunutta latausta.", en: "Cloud history could not be loaded. Previously shown data is kept, but editing is disabled until it loads successfully.", es: "No se pudo cargar el historial. Los datos anteriores se conservan, pero no se pueden editar hasta recargarlos." }));
+      // A failure cannot establish which account owns a previously loaded list.
+      setBets([]); setClosingDrafts({});
+      setError(tr({
+        fi: "Tilin paperihistoria ei ole käytettävissä. Tämä ei tarkoita, että se olisi tyhjä.",
+        en: "Account paper history is unavailable. This does not mean it is empty.",
+        es: "El historial de la cuenta no está disponible. Esto no significa que esté vacío."
+      }));
     } finally { if (!controller.signal.aborted) setLoading(false); }
   }, [tr]);
   useEffect(() => { void loadPortfolio(); return () => portfolioRequest.current?.abort(); }, [loadPortfolio]);
+  const showingOffline = storageMode === "unavailable" && offlineBets !== null;
+
+  const readOfflineHistory = useCallback(() => {
+    const local = readTrackedHistory();
+    setLocalHealth(local.status);
+    setLocalCount(local.bets.length);
+    setOfflineBets(local.status === "ready" && local.bets.length ? local.bets.map(normalizeLocalBet) : null);
+  }, []);
+
+  useEffect(() => {
+    if (!showingOffline) return;
+    function onStorage(event) {
+      if (event.key === TRACKING_STORAGE_KEY || event.key === null) readOfflineHistory();
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [showingOffline, readOfflineHistory]);
+
+  function openOfflineHistory() {
+    if (storageMode !== "unavailable" || loading || busy) return;
+    readOfflineHistory();
+  }
+
   function localStorageError() {
     const local = readTrackedHistory();
     setLocalHealth(local.status);
@@ -315,8 +347,9 @@ export default function TrackingPage() {
     } finally { setBusy(""); }
   }
 
-  const stats = calculateTrackingStats(bets);
-  const filteredBets = useMemo(() => bets.filter((bet) => {
+  const visibleBets = showingOffline ? offlineBets : bets;
+  const stats = calculateTrackingStats(visibleBets);
+  const filteredBets = useMemo(() => visibleBets.filter((bet) => {
     if (filter === "all") return true;
     if (filter === "open") return bet.result === "pending";
     if (filter === "settled") return bet.result !== "pending";
@@ -327,13 +360,12 @@ export default function TrackingPage() {
   }).sort((a, b) => {
     const delta = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
     return sortOrder === "newest" ? delta : -delta;
-  }), [bets, filter, sortOrder]);
+  }), [visibleBets, filter, sortOrder]);
 
-  const historyAvailable = storageMode === "cloud" || storageMode === "local" ||
-    (storageMode === "unavailable" && bets.length > 0);
+  const historyAvailable = storageMode === "cloud" || storageMode === "local" || showingOffline;
   const localProtected = localHealth === "incomplete" || localHealth === "unavailable";
   const settled = stats.wins + stats.losses + stats.pushes;
-  const storageLabel = storageMode === "cloud" ? tr({ fi: "suojattu käyttäjätili", en: "protected user account", es: "cuenta protegida" }) : storageMode === "local" ? tr({ fi: "tämä selain", en: "this browser", es: "este navegador" }) : storageMode === "local-protected" ? tr({ fi: "paikallinen historia suojattu", en: "local history protected", es: "historial local protegido" }) : storageMode === "unavailable" ? tr({ fi: "yhteysvirhe", en: "connection error", es: "error de conexión" }) : tr({ fi: "tarkistetaan", en: "checking", es: "comprobando" });
+  const storageLabel = showingOffline ? tr({ fi: "tämä selain (vain luku)", en: "this browser (read-only)", es: "este navegador (solo lectura)" }) : storageMode === "cloud" ? tr({ fi: "suojattu käyttäjätili", en: "protected user account", es: "cuenta protegida" }) : storageMode === "local" ? tr({ fi: "tämä selain", en: "this browser", es: "este navegador" }) : storageMode === "local-protected" ? tr({ fi: "paikallinen historia suojattu", en: "local history protected", es: "historial local protegido" }) : storageMode === "unavailable" ? tr({ fi: "yhteysvirhe", en: "connection error", es: "error de conexión" }) : tr({ fi: "tarkistetaan", en: "checking", es: "comprobando" });
   const heroAside = historyAvailable ? <div className="grid grid-cols-2 gap-2"><MetricTile compact label={tr({ fi: "Avoinna", en: "Open", es: "Abiertos" })} value={stats.openBets} tone="yellow" /><MetricTile compact label={tr({ fi: "Ratkaistu", en: "Settled", es: "Resueltos" })} value={settled} tone="blue" /><MetricTile compact label="ROI" value={formatPercent(stats.roi)} tone={stats.roi >= 0 ? "green" : "red"} /><MetricTile compact label="CLV" value={formatPercent(stats.averageCLV)} tone={stats.averageCLV >= 0 ? "green" : "red"} /></div> : null;
 
   return (
@@ -364,6 +396,21 @@ export default function TrackingPage() {
       </section> : null}
       {storageMode === "cloud" && localHealth === "ready" && localCount > 0 ? <div className="flex flex-col gap-3 rounded-2xl border border-sky-300/25 bg-sky-300/10 p-4 text-sm text-[var(--sc-text)] sm:flex-row sm:items-center sm:justify-between"><span>{tr({ fi: `Tällä laitteella on lisäksi ${localCount} paikallista kohdetta.`, en: `This device also has ${localCount} local picks.`, es: `Este dispositivo también tiene ${localCount} pronósticos locales.` })}</span><button type="button" onClick={() => void syncLocalHistory()} disabled={busy !== ""} className="sc-button-secondary shrink-0 disabled:opacity-50">{busy === "sync-local" ? tr({ fi: "Siirretään…", en: "Syncing…", es: "Sincronizando…" }) : tr({ fi: "Siirrä pilveen", en: "Sync to cloud", es: "Sincronizar" })}</button></div> : null}
       <button type="button" onClick={() => void loadPortfolio()} disabled={loading || busy !== ""} className="sc-button-secondary disabled:opacity-50">{loading ? tr({ fi: "Ladataan historiaa…", en: "Loading history…", es: "Cargando historial…" }) : tr({ fi: "Päivitä historia", en: "Refresh history", es: "Actualizar historial" })}</button>
+      {storageMode === "unavailable" && !showingOffline && localHealth === "ready" && localCount > 0 ? (
+        <button type="button" onClick={openOfflineHistory} disabled={loading || !!busy} className="sc-button-secondary">
+          {tr({ fi: "Avaa tämän selaimen historia", en: "Open this browser’s history", es: "Abrir el historial de este navegador" })}
+        </button>
+      ) : null}
+      {showingOffline ? <section role="status" className="rounded-2xl border border-sky-300/25 bg-sky-300/10 p-4 text-sm leading-6 text-[var(--sc-text)]">
+        <p>{tr({
+          fi: "Näytetään vain tämän selaimen paperimerkinnät. Ne eivät ole tilisi historiaa, eikä niitä voi muokata tai siirtää pilveen tässä näkymässä.",
+          en: "Only this browser’s paper picks are shown. They are not your account history and cannot be edited or synced in this view.",
+          es: "Solo se muestran los pronósticos de este navegador. No son el historial de tu cuenta y no se pueden editar ni sincronizar aquí."
+        })}</p>
+        <button type="button" onClick={() => setOfflineBets(null)} className="sc-button-secondary mt-3">{tr({
+          fi: "Sulje selaimen historia", en: "Close browser history", es: "Cerrar el historial del navegador"
+        })}</button>
+      </section> : null}
       {error ? <div role="alert" className="rounded-2xl border border-rose-300/25 bg-rose-300/10 p-4 text-sm text-[var(--sc-text)]">{error}</div> : null}
       {message ? <div aria-live="polite" className="rounded-2xl border border-emerald-300/25 bg-emerald-300/10 p-4 text-sm text-[var(--sc-text)]">{message}</div> : null}
 
@@ -396,10 +443,10 @@ export default function TrackingPage() {
               const itemBusy = busy !== "" || loading || storageMode === "unavailable";
               return <article key={bet.id} className="rounded-3xl border border-[var(--sc-border)] bg-white/[0.035] p-5 shadow-xl">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-3 py-1 text-xs font-black ${resultStyle(bet.result)}`}>{resultLabel(bet.result)}</span><span className="text-xs text-[var(--sc-muted)]">{bet.createdAt ? new Date(bet.createdAt).toLocaleString(locale) : tr({ fi: "Päivämäärä puuttuu", en: "Date missing", es: "Falta la fecha" })}</span></div><h2 className="mt-3 text-xl font-black tracking-tight text-[var(--sc-text)] md:text-2xl">{bet.match}</h2><div className="mt-2 text-[var(--sc-text-secondary)]"><strong>{bet.selection}</strong> @ {bet.odds}</div></div><MetricTile label={t("term.paperStake")} value={money(bet.stake)} tone="purple" /></div>
-                <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><MetricTile label={t("term.edge")} value={formatPercent(bet.edge)} tone="green" /><MetricTile label={t("term.ev")} value={formatPercent(bet.ev)} tone="blue" /><label className="rounded-2xl border border-[var(--sc-border)] bg-black/20 p-4 text-xs font-bold uppercase tracking-[0.12em] text-[var(--sc-muted)]">{tr({ fi: "Päätöskerroin", en: "Closing odds", es: "Cuota de cierre" })}<input disabled={itemBusy} value={closingDrafts[bet.id] ?? ""} onChange={(event) => changeClosingOdds(bet.id, event.target.value)} placeholder="1.95" inputMode="decimal" className="mt-3 w-full rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] px-3 py-2 text-base font-black normal-case tracking-normal text-[var(--sc-text)]" /><button type="button" onClick={() => void settleBet(bet.id, bet.result, true)} disabled={itemBusy || String(closingDrafts[bet.id] ?? "") === String(bet.closingOdds ?? "")} className="mt-3 text-xs font-bold normal-case tracking-normal text-[var(--sc-brand)] underline disabled:opacity-40">{tr({ fi: "Tallenna kerroin", en: "Save closing odds", es: "Guardar cuota de cierre" })}</button></label><MetricTile label="CLV" value={clv === null ? "—" : formatPercent(clv)} tone={clv === null ? "default" : clv >= 0 ? "green" : "red"} /><MetricTile label={t("home.paperResult")} value={money(profit)} tone={profit >= 0 ? "green" : "red"} /></div>
+                <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5"><MetricTile label={t("term.edge")} value={formatPercent(bet.edge)} tone="green" /><MetricTile label={t("term.ev")} value={formatPercent(bet.ev)} tone="blue" />{showingOffline ? <MetricTile label={tr({ fi: "Päätöskerroin", en: "Closing odds", es: "Cuota de cierre" })} value={hasClosing ? closingOdds : "—"} /> : <label className="rounded-2xl border border-[var(--sc-border)] bg-black/20 p-4 text-xs font-bold uppercase tracking-[0.12em] text-[var(--sc-muted)]">{tr({ fi: "Päätöskerroin", en: "Closing odds", es: "Cuota de cierre" })}<input disabled={itemBusy} value={closingDrafts[bet.id] ?? ""} onChange={(event) => changeClosingOdds(bet.id, event.target.value)} placeholder="1.95" inputMode="decimal" className="mt-3 w-full rounded-xl border border-[var(--sc-border)] bg-[var(--sc-surface)] px-3 py-2 text-base font-black normal-case tracking-normal text-[var(--sc-text)]" /><button type="button" onClick={() => void settleBet(bet.id, bet.result, true)} disabled={itemBusy || String(closingDrafts[bet.id] ?? "") === String(bet.closingOdds ?? "")} className="mt-3 text-xs font-bold normal-case tracking-normal text-[var(--sc-brand)] underline disabled:opacity-40">{tr({ fi: "Tallenna kerroin", en: "Save closing odds", es: "Guardar cuota de cierre" })}</button></label>}<MetricTile label="CLV" value={clv === null ? "—" : formatPercent(clv)} tone={clv === null ? "default" : clv >= 0 ? "green" : "red"} /><MetricTile label={t("home.paperResult")} value={money(profit)} tone={profit >= 0 ? "green" : "red"} /></div>
                 {bet.riskWarnings?.length ? <details className="mt-5 rounded-2xl border border-amber-300/20 bg-amber-300/10 p-4"><summary className="cursor-pointer font-bold text-amber-200">{tr({ fi: "Näytä riskivaroitukset", en: "Show risk warnings", es: "Mostrar avisos de riesgo" })}</summary><ul className="mt-3 space-y-1 text-sm text-[var(--sc-text-secondary)]">{bet.riskWarnings.map((warning) => <li key={warning}>• {warning}</li>)}</ul></details> : null}
                 <MatchStoryCard bet={bet} tr={tr} locale={locale} />
-                <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap">{bet.result === "pending" ? <><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "win")} className="sc-button-primary disabled:opacity-50">{tr({ fi: "Merkitse voitoksi", en: "Mark as win", es: "Marcar victoria" })}</button><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "loss")} className="rounded-xl border border-rose-300/30 bg-rose-300/10 px-4 py-3 text-sm font-black text-[var(--sc-text)] disabled:opacity-50">{tr({ fi: "Merkitse tappioksi", en: "Mark as loss", es: "Marcar derrota" })}</button><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "push")} className="rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-3 text-sm font-black text-[var(--sc-text)] disabled:opacity-50">{tr({ fi: "Merkitse palautukseksi", en: "Mark as push", es: "Marcar nulo" })}</button></> : <button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "pending")} className="sc-button-secondary disabled:opacity-50">{tr({ fi: "Avaa uudelleen", en: "Reopen", es: "Reabrir" })}</button>}<button type="button" disabled={itemBusy} onClick={() => void removeBet(bet.id)} className="sc-button-ghost disabled:opacity-50">{itemBusy ? tr({ fi: "Odota…", en: "Please wait…", es: "Espera…" }) : t("common.delete")}</button></div>
+                {!showingOffline ? <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:flex-wrap">{bet.result === "pending" ? <><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "win")} className="sc-button-primary disabled:opacity-50">{tr({ fi: "Merkitse voitoksi", en: "Mark as win", es: "Marcar victoria" })}</button><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "loss")} className="rounded-xl border border-rose-300/30 bg-rose-300/10 px-4 py-3 text-sm font-black text-[var(--sc-text)] disabled:opacity-50">{tr({ fi: "Merkitse tappioksi", en: "Mark as loss", es: "Marcar derrota" })}</button><button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "push")} className="rounded-xl border border-amber-300/30 bg-amber-300/10 px-4 py-3 text-sm font-black text-[var(--sc-text)] disabled:opacity-50">{tr({ fi: "Merkitse palautukseksi", en: "Mark as push", es: "Marcar nulo" })}</button></> : <button type="button" disabled={itemBusy} onClick={() => void settleBet(bet.id, "pending")} className="sc-button-secondary disabled:opacity-50">{tr({ fi: "Avaa uudelleen", en: "Reopen", es: "Reabrir" })}</button>}<button type="button" disabled={itemBusy} onClick={() => void removeBet(bet.id)} className="sc-button-ghost disabled:opacity-50">{itemBusy ? tr({ fi: "Odota…", en: "Please wait…", es: "Espera…" }) : t("common.delete")}</button></div> : null}
               </article>;
             })}
           </div>
