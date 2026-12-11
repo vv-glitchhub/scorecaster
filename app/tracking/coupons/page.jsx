@@ -8,7 +8,7 @@ import { readTrackedHistory } from "../../../lib/tracking-storage";
 
 import { readCouponPickSource, refreshCouponLegs } from "../../../lib/paper-coupon-sources.mjs";
 
-import { addSavedCoupon, COUPON_STORAGE_KEY, readCouponStorage, writeCouponStorage } from "../../../lib/paper-coupon-storage.mjs";
+import { addSavedCoupon, COUPON_STORAGE_KEY, readCouponBackup, readCouponStorage, writeCouponStorage } from "../../../lib/paper-coupon-storage.mjs";
 const MAX_LEGS = 20;
 // Access to the localStorage property itself can throw in restricted browsers.
 const browserCouponStorage = {
@@ -253,6 +253,29 @@ export default function PaperCouponsPage() {
     }
   }
 
+  function downloadCouponBackup() {
+    const backup = readCouponBackup(browserCouponStorage);
+    if (!backup) {
+      setCouponStorage(readCouponStorage(browserCouponStorage));
+      setError(tr({ fi: "Ladattavaa kuponkidataa ei ole saatavilla.", en: "No coupon data is available to download.", es: "No hay datos de cupones para descargar." }));
+      return;
+    }
+    setError("");
+    let url;
+    try {
+      url = URL.createObjectURL(new Blob([backup.text], { type: backup.type }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = backup.filename;
+      document.body.append(link);
+      try { link.click(); } finally { link.remove(); }
+    } catch {
+      setError(tr({ fi: "Kuponkidatan lataus ei käynnistynyt.", en: "The coupon download could not start.", es: "No se pudo iniciar la descarga." }));
+    } finally {
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
   const protectedStorage = couponStorage.status === "protected" || couponStorage.status === "unavailable";
   const heroAside = couponStorage.status !== "ready" ? null : <div className="grid grid-cols-2 gap-2"><MetricTile compact label={tr({ fi: "Avoinna", en: "Open", es: "Abiertos" })} value={summary.open} tone="yellow" /><MetricTile compact label={tr({ fi: "Voitot", en: "Wins", es: "Ganados" })} value={summary.won} tone="green" /><MetricTile compact label={tr({ fi: "Ei osunut", en: "Lost", es: "Fallados" })} value={summary.lost} tone="red" /><MetricTile compact label={tr({ fi: "Paperitulos", en: "Paper result", es: "Resultado" })} value={money(summary.result)} tone={summary.result >= 0 ? "green" : "red"} /></div>;
 
@@ -294,6 +317,14 @@ export default function PaperCouponsPage() {
       <section>
         <SectionHeader eyebrow={tr({ fi: "Kuponkihistoria", en: "Coupon history", es: "Historial de cupones" })} title={tr({ fi: "Oikein, avoin vai ei osunut", en: "Won, open or lost", es: "Acertado, abierto o fallado" })} description={tr({ fi: "Tulokset päivittyvät vain samasta lähteestä. Vanhat kupongit, joiden lähdettä ei ole tallennettu, säilyvät ennallaan.", en: "Results update only from the same source. Older coupons with no recorded source are kept as saved.", es: "Los resultados se actualizan solo desde la misma fuente. Los cupones anteriores sin fuente se conservan." })} />
 
+        {!loading && typeof couponStorage.raw === "string" ? <div className="mt-4">
+          <button type="button" onClick={downloadCouponBackup} className="sc-button-secondary">
+            {protectedStorage
+              ? tr({ fi: "Lataa alkuperäinen kuponkidata", en: "Download original coupon data", es: "Descargar los datos originales" })
+              : tr({ fi: "Lataa kuponkihistorian kopio", en: "Download coupon history copy", es: "Descargar una copia del historial" })}
+          </button>
+          <p className="mt-2 text-xs text-[var(--sc-faint)]">{tr({ fi: "Tiedosto tallentuu laitteellesi. Sitä ei lähetetä minnekään.", en: "The file stays on your device. It is not uploaded.", es: "El archivo se queda en tu dispositivo. No se sube." })}</p>
+        </div> : null}
         {loading ? <div className="mt-5 h-52 animate-pulse rounded-3xl border border-[var(--sc-border)] bg-[var(--sc-surface)]" /> : protectedStorage ? null : hydratedCoupons.length === 0 ? <div className="mt-5"><EmptyState title={tr({ fi: "Ei vielä paperikuponkeja", en: "No paper coupons yet", es: "Aún no hay cupones simulados" })} description={tr({ fi: "Valitse vähintään kaksi avointa paperikohdetta yllä ja luo ensimmäinen yhdistelmä.", en: "Choose at least two open paper picks above to create the first accumulator.", es: "Elige al menos dos pronósticos abiertos para crear la primera combinada." })} /></div> : <div className="mt-5 space-y-5">{hydratedCoupons.map((coupon) => <article key={coupon.id} className="overflow-hidden rounded-3xl border border-[var(--sc-border)] bg-[var(--sc-surface)] shadow-xl"><header className="border-b border-[var(--sc-border)] p-5 md:p-6"><div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between"><div><div className="flex flex-wrap items-center gap-2"><span className={`rounded-full border px-3 py-1 text-xs font-black ${statusClasses(coupon.status)}`}>{couponStatusLabel(coupon.status)}</span><span className="text-xs text-[var(--sc-faint)]">{coupon.createdAt ? new Date(coupon.createdAt).toLocaleString(locale) : "—"}</span></div><h2 className="mt-3 text-xl font-black text-[var(--sc-text)]">{tr({ fi: `${coupon.legs.length} kohteen yhdistelmä`, en: `${coupon.legs.length}-leg accumulator`, es: `Combinada de ${coupon.legs.length} selecciones` })}</h2></div><button type="button" onClick={() => deleteCoupon(coupon.id)} className="sc-button-ghost shrink-0">{tr({ fi: "Poista kuponki", en: "Delete coupon", es: "Eliminar cupón" })}</button></div><div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-4"><MetricTile compact label={tr({ fi: "Paperipanos", en: "Paper stake", es: "Importe" })} value={money(coupon.stake)} tone="purple" /><MetricTile compact label={tr({ fi: "Kokonaiskerroin", en: "Combined odds", es: "Cuota total" })} value={decimal.format(Number(coupon.totalOdds || 1))} tone="blue" /><MetricTile compact label={tr({ fi: "Mahd. palautus", en: "Potential return", es: "Retorno potencial" })} value={money(coupon.potentialReturn)} tone="green" /><MetricTile compact label={coupon.status === "open" ? tr({ fi: "Jos kaikki osuvat", en: "If all win", es: "Si todas aciertan" }) : tr({ fi: "Paperitulos", en: "Paper result", es: "Resultado" })} value={coupon.status === "open" ? money(coupon.potentialProfit) : money(coupon.currentProfit)} tone={coupon.status === "lost" ? "red" : "green"} /></div></header><div className="divide-y divide-[var(--sc-border)]">{coupon.legs.map((leg, index) => <div key={`${coupon.id}-${leg.sourceBetId}-${index}`} className="grid gap-3 p-4 sm:grid-cols-[2rem_minmax(0,1fr)_auto] sm:items-center md:p-5"><div className="text-sm font-black text-[var(--sc-faint)]">{index + 1}.</div><div className="min-w-0"><div className="font-black text-[var(--sc-text)]">{leg.match}</div><div className="mt-1 text-xs text-[var(--sc-faint)]">{[leg.league, leg.market].filter(Boolean).join(" · ") || "Paper pick"}</div><div className="mt-2 flex flex-wrap items-center gap-2"><span className="rounded-lg border border-[var(--sc-brand-border)] bg-[var(--sc-brand-soft)] px-2.5 py-1 text-sm font-black text-[var(--sc-text)]">{leg.selection}</span><span className="rounded-lg border border-[var(--sc-border)] px-2.5 py-1 text-sm font-black text-[var(--sc-text-secondary)]">{decimal.format(Number(leg.odds || 0))}</span></div><details className="mt-3 text-xs text-[var(--sc-muted)]"><summary className="cursor-pointer font-bold">{tr({ fi: "Scorecaster-data", en: "Scorecaster data", es: "Datos de Scorecaster" })}</summary><div className="mt-2 flex flex-wrap gap-x-4 gap-y-1"><span>Edge {metricPercent(leg.edge)}</span><span>EV {metricPercent(leg.ev)}</span><span>{tr({ fi: "Varmuus", en: "Confidence", es: "Confianza" })} {metricPercent(leg.confidence)}</span>{leg.commenceTime ? <span>{new Date(leg.commenceTime).toLocaleString(locale)}</span> : null}</div></details></div><div className={`justify-self-start rounded-full border px-3 py-1 text-sm font-black sm:justify-self-end ${statusClasses(leg.status)}`}>{leg.status === "won" ? "✓ " : ""}{statusLabel(leg.status)}</div></div>)}</div><footer className="border-t border-[var(--sc-border)] bg-[var(--sc-surface-soft)] px-5 py-3 text-xs text-[var(--sc-faint)]">{tr({ fi: "Scorecaster-paperikuponki · tallennettu tälle laitteelle", en: "Scorecaster paper coupon · stored on this device", es: "Cupón simulado Scorecaster · guardado en este dispositivo" })} · {coupon.id}</footer></article>)}</div>}
       </section>
     </div>

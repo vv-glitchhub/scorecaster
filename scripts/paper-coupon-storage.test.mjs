@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { addSavedCoupon, COUPON_STORAGE_KEY, readCouponStorage, writeCouponStorage } from "../lib/paper-coupon-storage.mjs";
+import { addSavedCoupon, COUPON_STORAGE_KEY, readCouponBackup, readCouponStorage, writeCouponStorage } from "../lib/paper-coupon-storage.mjs";
 
 const coupon = id => ({ id, stake: 5, totalOdds: 2, potentialReturn: 10, legs: [{ sourceBetId: "pick", status: "open", odds: 2 }], existingField: true });
 
@@ -55,4 +55,22 @@ test("one write succeeds after recovery; quota failure never claims success", ()
   assert.deepEqual(second.coupons.map(c => c.id),["new","old"]);
   assert.ok(second.coupons.every(c => c.existingField));
   assert.equal(f.writes(),2);
+});
+
+test("backup preserves current raw text exactly, even for damaged or empty text", () => {
+  const f = fake();
+  assert.equal(readCouponBackup(f.storage), null);
+  const original = JSON.stringify([coupon("säilyvä")], null, 2) + "\r\n";
+  f.elsewhere(original);
+  assert.deepEqual(readCouponBackup(f.storage), {
+    text: original, filename: "scorecaster-paper-coupons.json", type: "application/json;charset=utf-8"
+  });
+  for (const damaged of ["", "rikkäinen ä\r\n", '[null]']) {
+    f.elsewhere(damaged);
+    assert.deepEqual(readCouponBackup(f.storage), {
+      text: damaged, filename: "scorecaster-paper-coupons-original.txt", type: "text/plain;charset=utf-8"
+    });
+  }
+  assert.equal(readCouponBackup({getItem(){throw Error("denied");}}),null);
+  assert.equal(f.writes(),0);
 });
