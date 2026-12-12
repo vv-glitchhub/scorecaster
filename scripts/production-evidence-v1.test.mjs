@@ -220,3 +220,56 @@ test("future or impossible completions cannot inflate the verified worker denomi
   assert.equal(report.worker.invalidCompletedCycles, 1)
   assert.equal(report.worker.fresh, true)
 })
+
+test("provider ingestion time cannot stand in for source observation time", () => {
+  for (const change of [
+    { observed_at: null },
+    { observed_at: new Date(NOW + 1000).toISOString() },
+    { observed_at: new Date(NOW - 1000).toISOString(), captured_at: new Date(NOW - 2000).toISOString() },
+    { captured_at: new Date(NOW + 1000).toISOString() },
+  ]) {
+    const fixture = healthyFixture();
+    fixture.providerObservations = fixture.providerObservations.map(row => ({ ...row, ...change }));
+    const report = buildProductionEvidence(fixture);
+    assert.equal(report.ready, false, JSON.stringify(change));
+    assert.equal(report.providers.length,0);
+    assert.ok(report.blockers.includes("provider-evidence-missing"));
+  }
+  const fixture = healthyFixture();
+  const prior = fixture.providerObservations[0];
+  const result = buildProviderEvidence([prior, {...prior, observed_at: new Date(NOW + 1000).toISOString()}], {now:NOW});
+  assert.equal(result[0].latestAt,prior.observed_at);
+});
+
+test("fresh capture cannot turn stale source observations into fresh release evidence", () => {
+  const fixture = healthyFixture();
+  fixture.providerObservations = fixture.providerObservations.map(row => ({...row, observed_at: new Date(NOW - 120 * 60_000).toISOString()}));
+  const report = buildProductionEvidence(fixture);
+  assert.equal(report.ready,false);
+  assert.ok(report.providers.every(row=>row.latestAgeMinutes===120));
+  assert.ok(report.leagues[0].reasons.includes("provider-source-time-not-verified-fresh"));
+});
+
+test("future or missing snapshot capture times cannot make a release ready", () => {
+  for (const change of [
+    { captured_at: new Date(NOW + 1000).toISOString() },
+    { captured_at: null, observed_at: new Date(NOW - 1000).toISOString() },
+  ]) {
+    const fixture = healthyFixture();
+    fixture.snapshots=fixture.snapshots.map(row=>({...row,...change}));
+    const report=buildProductionEvidence(fixture);
+    assert.equal(report.ready,false);
+    assert.equal(report.summary.events,0);
+    assert.ok(report.blockers.includes("no-league-evidence"));
+  }
+});
+
+test("a fresh failed provider observation cannot refresh older successes", () => {
+  const fixture = healthyFixture();
+  const old = new Date(NOW - 120 * 60_000).toISOString();
+  fixture.providerObservations = fixture.providerObservations.map((row,index) =>
+    index < 2 ? {...row, ok:false} : {...row, observed_at:old});
+  const report = buildProductionEvidence(fixture);
+  assert.equal(report.ready,false);
+  assert.ok(report.providers.every(row=>row.availabilityRate===0.95 && row.latestAgeMinutes===120));
+});
