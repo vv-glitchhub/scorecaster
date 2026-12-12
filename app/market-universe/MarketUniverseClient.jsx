@@ -116,33 +116,42 @@ export default function MarketUniverseClient() {
   function trackSelection(market, unit, selection) {
     if (!selection?.analysisEligible || selection.decision === "SKIP" || selection.decision === "PRICE_ONLY") return;
     const event = universe?.data?.event || {};
-    addTrackedBet({
-      eventId: event.id,
-      match: `${event.homeTeam || ""} vs ${event.awayTeam || ""}`,
-      homeTeam: event.homeTeam,
-      awayTeam: event.awayTeam,
-      selection: selection.selection,
-      odds: selection.odds,
-      bookmaker: selection.bookmaker,
-      bookmakerKey: selection.bookmakerKey,
-      sportKey: event.sportKey,
-      marketKey: market.key,
-      marketUnitKey: unit.key,
-      marketUnitLabel: unit.label,
-      edge: selection.edge,
-      ev: selection.ev,
-      confidence: selection.confidence,
-      modelProbability: null,
-      marketProbability: selection.consensusProbability ?? selection.marketProbability,
-      fairOdds: selection.fairOdds,
-      stake: selection.suggestedStake,
-      decision: selection.decision,
-      decisionReason: selection.decisionReason,
-      source: "scorecaster-market-universe-v1",
-      modelMode: "market-unit-no-vig-consensus",
-      edgeType: "best-price-vs-unit-no-vig-consensus",
-      paperOnly: true
-    });
+    try {
+      addTrackedBet({
+        eventId: event.id,
+        match: `${event.homeTeam || ""} vs ${event.awayTeam || ""}`,
+        homeTeam: event.homeTeam,
+        awayTeam: event.awayTeam,
+        selection: selection.selection,
+        odds: selection.odds,
+        bookmaker: selection.bookmaker,
+        bookmakerKey: selection.bookmakerKey,
+        sportKey: event.sportKey,
+        marketKey: market.key,
+        marketUnitKey: unit.key,
+        marketUnitLabel: unit.label,
+        edge: selection.edge,
+        ev: selection.ev,
+        confidence: selection.confidence,
+        modelProbability: null,
+        marketProbability: selection.consensusProbability ?? selection.marketProbability,
+        fairOdds: selection.fairOdds,
+        stake: selection.suggestedStake,
+        decision: selection.decision,
+        decisionReason: selection.decisionReason,
+        source: "scorecaster-market-universe-v1",
+        modelMode: "market-unit-no-vig-consensus",
+        edgeType: "best-price-vs-unit-no-vig-consensus",
+        paperOnly: true
+      });
+    } catch {
+      setSavedMessage(tr({
+        fi: "Paperikohdetta ei tallennettu. Tarkista selaimen paperihistoria.",
+        en: "The paper pick was not saved. Check your browser history in Paper tracking.",
+        es: "No se guardó el pronóstico. Revisa el historial local en el seguimiento."
+      }));
+      return;
+    }
     setSavedMessage(tr({
       fi: "Kohde lisättiin paperisalkkuun. Oikeaa vetoa ei asetettu.",
       en: "The selection was added to paper tracking. No real bet was placed.",

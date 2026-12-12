@@ -15,6 +15,30 @@ function migrationMissing(error) {
   return text.includes("collector_") && (text.includes("does not exist") || text.includes("schema cache"));
 }
 
+function databaseBlocked() {
+  return response({
+    ok: false,
+    status: "database-blocked",
+    version: "scorecaster-collector-health-v3",
+    databaseConfigured: true,
+    migrationActive: null,
+    error: "Collector database is not accessible"
+  }, 503);
+}
+
+function checkFailed(error) {
+  const missing = migrationMissing(error);
+  return response({
+    ok: false,
+    status: missing ? "not-activated" : "error",
+    version: "scorecaster-collector-health-v3",
+    databaseConfigured: true,
+    migrationActive: missing ? false : null,
+    migrationRequired: missing ? "supabase/scorecaster_collector_v1.sql" : undefined,
+    error: "Collector health check failed"
+  }, 503);
+}
+
 export async function GET() {
   const admin = getSupabaseAdmin();
   const registry = collectorRegistrySummary();
@@ -30,15 +54,22 @@ export async function GET() {
 
   try {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const [latestRun, recentRuns, runCount, recordCount, publishableCount, recentRecords] = await Promise.all([
-      admin.from("collector_runs").select("id,status,started_at,completed_at,accepted_count,rejected_count,publishable_count,research_only_count,source_status,errors").order("started_at", { ascending: false }).limit(1).maybeSingle(),
+    // Check access first. A blocked project has no useful coverage counts and
+    // the remaining reads cannot tell us whether the migration is installed.
+    const latestRun = await admin.from("collector_runs").select("id,status,started_at,completed_at,accepted_count,rejected_count,publishable_count,research_only_count,source_status,errors").order("started_at", { ascending: false }).limit(1).maybeSingle();
+    if (latestRun.status === 402) return databaseBlocked();
+    if (latestRun.error) return checkFailed(latestRun.error);
+    const reads = await Promise.all([
       admin.from("collector_runs").select("status,accepted_count,rejected_count,publishable_count,started_at").gte("started_at", since).order("started_at", { ascending: false }).limit(100),
       admin.from("collector_runs").select("id", { count: "exact", head: true }).gte("started_at", since),
       admin.from("collector_records").select("id", { count: "exact", head: true }).gte("collected_at", since),
       admin.from("collector_records").select("id", { count: "exact", head: true }).eq("publishable", true).gte("collected_at", since),
       admin.from("collector_records").select("source_id,event_id,sport,metric,observed_at,collected_at,confidence,source_trust").eq("publishable", true).gte("collected_at", since).order("collected_at", { ascending: false }).limit(1000)
     ]);
-    for (const result of [latestRun, recentRuns, runCount, recordCount, publishableCount, recentRecords]) if (result.error) throw result.error;
+    if (reads.some(result => result.status === 402)) return databaseBlocked();
+    const failed = reads.find(result => result.error);
+    if (failed) return checkFailed(failed.error);
+    const [recentRuns, runCount, recordCount, publishableCount, recentRecords] = reads;
 
     const lastStartedAt = latestRun.data?.started_at || null;
     const ageMinutes = lastStartedAt ? Math.max(0, Math.round((Date.now() - new Date(lastStartedAt).getTime()) / 60_000)) : null;
@@ -103,13 +134,6 @@ export async function GET() {
       safety: { paperOnly: true, probabilityChanged: false, researchDataPublished: false }
     }, status === "healthy" ? 200 : 503);
   } catch (error) {
-    return response({
-      ok: false,
-      status: migrationMissing(error) ? "not-activated" : "error",
-      version: "scorecaster-collector-health-v3",
-      migrationActive: false,
-      migrationRequired: migrationMissing(error) ? "supabase/scorecaster_collector_v1.sql" : undefined,
-      error: process.env.NODE_ENV === "production" ? "Collector health check failed" : String(error)
-    }, 503);
+    return checkFailed(error);
   }
 }

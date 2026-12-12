@@ -264,17 +264,45 @@ export async function POST(request) {
     return jsonResponse({ ok: false, error: "No valid paper bets supplied" }, 400, requestId);
   }
 
-  const invalidLimits = await validatePaperLimits(auth, rows, requestId);
+  // The same client ref is a retry, not permission to replace a result,
+  // price, or audit trail. Read only the caller's matching refs; avoiding
+  // known duplicates also avoids running insert-time risk checks for them.
+  const byRef = new Map();
+  for (const row of rows) if (!byRef.has(row.client_ref)) byRef.set(row.client_ref,row);
+  const refs = [...byRef.keys()];
+  const matches = [];
+  for (let i=0;i<refs.length;i+=6) {
+    const { data, error } = await auth.supabase.from("bets")
+      .select("client_ref")
+      .eq("user_id", auth.user.id)
+      .in("client_ref", refs.slice(i,i+6));
+    if (error || !Array.isArray(data)) {
+      return jsonResponse({ ok: false, error: "Existing paper picks could not be checked" }, 503, requestId);
+    }
+    matches.push(...data);
+  }
+  const existing = new Set(matches.map(row => row.client_ref));
+  const pending = [...byRef.values()].filter(row => !existing.has(row.client_ref));
+  if (!pending.length) return jsonResponse({
+    ok: true, synced: 0, skipped: refs.length, skippedClientRefs: refs, data: []
+  }, 200, requestId);
+
+  const invalidLimits = await validatePaperLimits(auth, pending, requestId);
   if (invalidLimits) return invalidLimits;
 
   const { data, error } = await auth.supabase
     .from("bets")
-    .upsert(rows, { onConflict: "user_id,client_ref" })
+    // A concurrent save after the lookup must not update the existing row.
+    .upsert(pending, { onConflict: "user_id,client_ref", ignoreDuplicates: true })
     .select(BET_SELECT);
 
   if (error) return paperLimitError(error, requestId, "Paper bets could not be saved");
 
-  return jsonResponse({ ok: true, synced: data?.length || 0, data: data || [] }, 200, requestId);
+  const inserted = Array.isArray(data) ? data : [];
+  const saved = new Set(inserted.map(row => row.client_ref));
+  const skippedClientRefs = refs.filter(ref => !saved.has(ref));
+  return jsonResponse({ ok: true, synced: inserted.length, skipped: skippedClientRefs.length,
+    skippedClientRefs, data: inserted }, 200, requestId);
 }
 
 export async function PATCH(request) {

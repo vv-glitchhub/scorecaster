@@ -27,7 +27,8 @@ test("worker shares bounded sport results and only updates still-open H2H paper 
   assert.match(worker, /MAX_SPORTS_PER_RUN = 12/);
   assert.match(worker, /MAX_SETTLEMENTS_PER_RUN = 200/);
   assert.match(worker, /chooseEntriesWithinSportBudget/);
-  assert.match(worker, /loadScoreEvents\(sport, \{ fetchImpl \}\)/);
+  assert.match(worker, /loadScoreEventBatch\(budget\.sports/);
+  assert.match(worker, /\.eq\("updated_at", bet\.updated_at\)/);
   assert.match(worker, /findScoreEventForBet/);
   assert.match(worker, /settlePaperBetFromScore/);
   assert.match(worker, /String\(bet\?\.market \|\| "h2h"\)\.toLowerCase\(\) === "h2h"/);
@@ -39,13 +40,14 @@ test("worker shares bounded sport results and only updates still-open H2H paper 
 test("manual and background settlement use the same bounded score provider", async () => {
   const provider = await source("lib/paper-score-provider.js");
   const manualRoute = await source("app/api/cloud/bets/settle/route.js");
-  assert.match(provider, /SCORE_TIMEOUT_MS = 12_000/);
+  assert.match(provider, /SCORE_TIMEOUT_MS = 6_000/);
   assert.match(provider, /SCORE_LOOKBACK_DAYS = 3/);
   assert.match(provider, /process\.env\.ODDS_API_KEY/);
   assert.match(provider, /https:\/\/api\.the-odds-api\.com\/v4\/sports/);
   assert.match(provider, /cache: "no-store"/);
-  assert.match(manualRoute, /import \{ loadScoreEvents \} from/);
-  assert.match(manualRoute, /checkedSports\.map\(\(sport\) => loadScoreEvents\(sport\)\)/);
+  assert.match(manualRoute, /import \{ loadScoreEventBatch \} from/);
+  assert.match(manualRoute, /loadScoreEventBatch\(nextSports\)/);
+  assert.match(manualRoute, /scoreSourceUpdatedAt: settlement\.scoreSourceUpdatedAt/);
   assert.doesNotMatch(manualRoute, /api\.the-odds-api\.com|URLSearchParams\(\{\s*apiKey/i);
 });
 
@@ -102,3 +104,115 @@ test("authenticated status, native UI, export and deletion cover monitor metadat
   assert.ok(accountRoute.indexOf('"paper_settlement_monitor_state"') < accountRoute.indexOf('"bets"'));
   assert.match(accountRoute, /automatic settlement monitor state/);
 });
+
+test("Liiga final-score-only provider stays off without consuming a request", async () => {
+  const { loadScoreEvents } = await import("../lib/paper-score-provider.js");
+  for (const sport of ["icehockey_finland_liiga", "icehockey_liiga"]) {
+    const result = await loadScoreEvents(sport, {fetchImpl: () => assert.fail("must not use provider")});
+    assert.equal(result.status, 422);
+    assert.deepEqual(result.events, []);
+    assert.match(result.warning, /verified market scope/);
+  }
+});
+
+const revision = "2026-07-14T19:00:00.123456+00:00";
+const kickoff = "2026-07-15T18:00:00Z";
+const nba = "basketball_nba", nhl = "icehockey_nhl", liiga = "icehockey_finland_liiga";
+const now = new Date("2026-07-15T21:00:00Z");
+function betFixture(id, sport, updated_at = revision) {
+  return { id, user_id: "paper-user", market: "h2h", sport, updated_at, status: "open",
+    label: "Home", home_team: "Home", away_team: "Away", odds: 2, stake: 5,
+    raw_pick: { eventId: sport + "-" + id, commenceTime: kickoff, closingAudit: "old-" + id } };
+}
+function scoreFixture(bet) {
+  return { id: bet.raw_pick.eventId, sport_key: bet.sport, home_team: "Home", away_team: "Away",
+    commence_time: kickoff, completed: true, last_update: now.toISOString(),
+    scores: [{name:"Home",score:5},{name:"Away",score:3}] };
+}
+function adminFixture(bets) {
+  const snapshot = structuredClone(bets);
+  const items = new Map(bets.map(bet => [bet.id, structuredClone(bet)]));
+  const attempts = [], completed = [];
+  return { items, attempts, completed,
+    async rpc(name, data) {
+      if (name.startsWith("claim_")) return {data:[{user_id:"paper-user"}]};
+      completed.push(data);
+      return {data:null};
+    },
+    from(entity) {
+      assert.equal(entity,"bets");
+      const filters = new Map();
+      let update = null;
+      const query = {
+        eq(key,value) { filters.set(key,value); return query; },
+        select() { return query; },
+        update(value) { update=value; return query; },
+        order() { return query; },
+        async limit() { return {data:structuredClone(snapshot)}; },
+        async maybeSingle() {
+          attempts.push(Object.fromEntries(filters));
+          const current = items.get(filters.get("id"));
+          if (![...filters].every(([key,value]) => current?.[key] === value)) return {data:null};
+          Object.assign(current,update);
+          return {data:{id:current.id,status:current.status}};
+        }
+      };
+      return query;
+    }
+  };
+}
+async function withFakeKey(fn) {
+  const previous = process.env.ODDS_API_KEY;
+  process.env.ODDS_API_KEY = "test-only-never-use-network";
+  try { return await fn(); }
+  finally { if (previous === undefined) delete process.env.ODDS_API_KEY; else process.env.ODDS_API_KEY=previous; }
+}
+
+test("worker reads one quota response at a time and does not overwrite a newer paper audit", async () => withFakeKey(async () => {
+  const { runSettlementMonitor } = await import("../lib/settlement-monitor.js");
+  const a=betFixture("a",nba), b=betFixture("b",nba), c=betFixture("c",nhl), d=betFixture("d",liiga), e=betFixture("e","soccer_epl","");
+  const admin=adminFixture([a,b,c,d,e]);
+  const calls=[];
+  const result=await runSettlementMonitor({admin,now,fetchImpl:async url=>{
+    calls.push(new URL(url).pathname);
+    admin.items.get("a").updated_at="2026-07-15T20:50:00.113355+00:00";
+    admin.items.get("a").raw_pick.closingAudit="new-evidence";
+    return Response.json([scoreFixture(a),scoreFixture(b)],{headers:{"x-requests-remaining":"1"}});
+  }});
+  assert.deepEqual(calls,["/v4/sports/basketball_nba/scores/"]);
+  assert.deepEqual(result.skippedSports,[nhl]);
+  assert.equal(admin.attempts.length,2);
+  assert.ok(admin.attempts.every(attempt => attempt.updated_at===revision && attempt.user_id==="paper-user" && attempt.status==="open"));
+  assert.equal(admin.items.get("a").status,"open");
+  assert.equal(admin.items.get("a").raw_pick.closingAudit,"new-evidence");
+  assert.equal(admin.items.get("b").status,"won");
+  assert.equal(admin.items.get("b").raw_pick.closingAudit,"old-b");
+  assert.equal(admin.items.get("b").raw_pick.scoreSourceUpdatedAt,now.toISOString());
+  assert.equal(admin.items.get("b").raw_pick.completedAt,null);
+  assert.equal(result.settledBets,1);
+  assert.equal(result.notUpdated,1);
+  assert.equal(result.updateFailures,0);
+  assert.equal(result.pendingBets,4);
+  assert.equal(result.paperOnly,true);
+}));
+
+test("bounded provider batch skips later calls when time or remaining quota is unknown", async () => withFakeKey(async () => {
+  const { loadScoreEventBatch } = await import("../lib/paper-score-provider.js");
+  for (const reason of ["deadline","unknown","402"]) {
+    let calls=0, t=0;
+    const batch = await loadScoreEventBatch([nba,nhl,liiga], {
+      clock:()=>t, maxBatchMs:24_000, requireRemainingQuota:true,
+      fetchImpl:async (_url,{signal})=>{
+        assert.equal(signal.aborted,false);
+        calls++;
+        if(reason==="deadline") t=24_001;
+        if(reason==="402") return Response.json({error_code:"OUT_OF_USAGE_CREDITS"},{status:402});
+        return Response.json([],{headers:reason==="deadline"?{"x-requests-remaining":"20"}:{}});
+      }
+    });
+    assert.equal(calls,1,reason);
+    assert.deepEqual(batch.skippedSports,[nhl]);
+    assert.match(batch.scoreResponses[1].warning,reason==="deadline"?/time limit/:/pause/);
+    assert.match(batch.scoreResponses[2].warning,/verified market scope/);
+  }
+}));

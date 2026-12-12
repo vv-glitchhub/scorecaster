@@ -196,39 +196,48 @@ export default function BettingClient() {
     if (!selectedBet || selectedBet.selection.decision === "SKIP") return;
     const { game, selection, risk, movementSignal } = selectedBet;
 
-    addTrackedBet({
-      eventId: game.id,
-      match: `${game.homeTeam} vs ${game.awayTeam}`,
-      homeTeam: game.homeTeam,
-      awayTeam: game.awayTeam,
-      selection: selection.selection,
-      odds: selection.odds,
-      bookmaker: selection.bookmaker,
-      bookmakerKey: selection.bookmakerKey,
-      bestMarketOdds: selection.bestMarketOdds,
-      bestMarketBookmaker: selection.bestMarketBookmaker,
-      priceGapToBest: selection.priceGapToBest,
-      sportKey: game.sportKey,
-      marketKey: game.marketKey,
-      edge: selection.edge,
-      ev: selection.ev,
-      confidence: selection.confidence,
-      modelProbability: null,
-      marketProbability: selection.consensusProbability ?? selection.marketProbability,
-      fairOdds: selection.fairOdds,
-      stake: selection.suggestedStake,
-      bankroll,
-      kellyMode,
-      movementSignal: movementSignal.signal,
-      riskLevel: risk.level,
-      riskWarnings: risk.warnings,
-      decision: selection.decision,
-      decisionReason: selection.decisionReason,
-      source: "scorecaster-betting-consensus",
-      modelMode: selection.modelMode,
-      edgeType: selection.edgeType,
-      paperOnly: true
-    });
+    try {
+      addTrackedBet({
+        eventId: game.id,
+        match: `${game.homeTeam} vs ${game.awayTeam}`,
+        homeTeam: game.homeTeam,
+        awayTeam: game.awayTeam,
+        selection: selection.selection,
+        odds: selection.odds,
+        bookmaker: selection.bookmaker,
+        bookmakerKey: selection.bookmakerKey,
+        bestMarketOdds: selection.bestMarketOdds,
+        bestMarketBookmaker: selection.bestMarketBookmaker,
+        priceGapToBest: selection.priceGapToBest,
+        sportKey: game.sportKey,
+        marketKey: game.marketKey,
+        edge: selection.edge,
+        ev: selection.ev,
+        confidence: selection.confidence,
+        modelProbability: null,
+        marketProbability: selection.consensusProbability ?? selection.marketProbability,
+        fairOdds: selection.fairOdds,
+        stake: selection.suggestedStake,
+        bankroll,
+        kellyMode,
+        movementSignal: movementSignal.signal,
+        riskLevel: risk.level,
+        riskWarnings: risk.warnings,
+        decision: selection.decision,
+        decisionReason: selection.decisionReason,
+        source: "scorecaster-betting-consensus",
+        modelMode: selection.modelMode,
+        edgeType: selection.edgeType,
+        paperOnly: true
+      });
+    } catch {
+      setSavedMessage(tr({
+        fi: "Paperikohdetta ei tallennettu. Tarkista selaimen paperihistoria.",
+        en: "The paper pick was not saved. Check your browser history in Paper tracking.",
+        es: "No se guardó el pronóstico. Revisa el historial local en el seguimiento."
+      }));
+      return;
+    }
 
     setSavedMessage(tr({
       fi: "Kohde lisättiin paperisalkkuun. Oikeaa vetoa ei asetettu.",

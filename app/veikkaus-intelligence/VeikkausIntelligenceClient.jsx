@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { fixedOddsBreakEven, parseManualVeikkausDecimal } from "../../lib/veikkaus-intelligence-v1.mjs";
 import { useLanguage } from "../components/LanguageProvider";
 import { PageHero, SectionHeader } from "../components/ProductUI";
 
@@ -23,19 +24,25 @@ function number(value, digits = 3) {
 
 export default function VeikkausIntelligenceClient() {
   const { tr } = useLanguage();
-  const [fixed, setFixed] = useState({ decimalOdds: "2.00", modelProbability: "50" });
-  const [pool, setPool] = useState({ modelProbability: "50", playedShare: "40" });
-  const [score, setScore] = useState({ observedOdds: "10.00", modelProbability: "10" });
+  const [fixed, setFixed] = useState({ decimalOdds: "", modelProbability: "" });
+  const [pool, setPool] = useState({ modelProbability: "", playedShare: "" });
+  const [score, setScore] = useState({ observedOdds: "", modelProbability: "" });
   const [marketLabel, setMarketLabel] = useState("Voittaja (1X2)");
   const [fixedResult, setFixedResult] = useState(null);
   const [poolResult, setPoolResult] = useState(null);
   const [scoreResult, setScoreResult] = useState(null);
   const [marketResult, setMarketResult] = useState(null);
   const [error, setError] = useState("");
+  const breakEven = fixedOddsBreakEven(parseManualVeikkausDecimal(fixed.decimalOdds));
+  const matchingFixedResult = fixedResult?.input === JSON.stringify(fixed) ? fixedResult.analysis : null;
 
   async function analyze(mode, payload, setter) {
     setError("");
     setter(null);
+    if (Object.values(payload).some((value) => typeof value === "number" && !Number.isFinite(value))) {
+      setError(tr({ fi: "Täytä kaikki kentät. Desimaaliksi käy pilkku tai piste.", en: "Fill in all fields. Use a comma or dot for decimals.", es: "Rellena todos los campos. Usa coma o punto para los decimales." }));
+      return;
+    }
     try {
       const response = await fetch("/api/veikkaus-intelligence", {
         method: "POST",
@@ -64,22 +71,26 @@ export default function VeikkausIntelligenceClient() {
         aside={<div><div className="text-[10px] font-black uppercase tracking-[0.17em] text-[var(--sc-brand)]">Boundary</div><div className="mt-2 text-2xl font-black text-[var(--sc-text)]">PAPER ONLY</div><div className="mt-3 text-sm leading-6 text-[var(--sc-muted)]">No Veikkaus login<br />No bet placement<br />No money movement<br />No live scraping</div></div>}
       />
 
-      {error && <div className="rounded-xl border border-rose-400/25 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</div>}
+      {error && <div role="alert" className="rounded-xl border border-rose-400/25 bg-rose-400/10 p-4 text-sm text-rose-200">{error}</div>}
 
       <section className="sc-surface rounded-[1.65rem] p-5 sm:p-6">
         <SectionHeader eyebrow="Pitkäveto" title={tr({ fi: "Kiinteäkertoiminen value-analyysi", en: "Fixed-odds value analysis", es: "Análisis de valor de cuota fija" })} />
         <form className="grid gap-3 md:grid-cols-3" onSubmit={(event) => {
           event.preventDefault();
           void analyze("fixed_odds", {
-            decimalOdds: Number(fixed.decimalOdds),
-            modelProbability: Number(fixed.modelProbability) / 100,
-          }, setFixedResult);
+            decimalOdds: parseManualVeikkausDecimal(fixed.decimalOdds),
+            modelProbability: parseManualVeikkausDecimal(fixed.modelProbability) / 100,
+          }, (analysis) => setFixedResult(analysis ? { analysis, input: JSON.stringify(fixed) } : null));
         }}>
-          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Veikkaus-kerroin", en: "Veikkaus odds", es: "Cuota Veikkaus" })}<input className="sc-input mt-2 w-full" inputMode="decimal" value={fixed.decimalOdds} onChange={(event) => setFixed((current) => ({ ...current, decimalOdds: event.target.value }))} /></label>
-          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Mallin todennäköisyys %", en: "Model probability %", es: "Probabilidad del modelo %" })}<input className="sc-input mt-2 w-full" inputMode="decimal" value={fixed.modelProbability} onChange={(event) => setFixed((current) => ({ ...current, modelProbability: event.target.value }))} /></label>
-          <div className="flex items-end"><button type="submit" className="sc-button-primary w-full">{tr({ fi: "Analysoi hinta", en: "Analyze price", es: "Analizar cuota" })}</button></div>
+          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Veikkaus-kerroin", en: "Veikkaus odds", es: "Cuota Veikkaus" })}<input className="sc-input mt-2 w-full" inputMode="decimal" placeholder="2,90" value={fixed.decimalOdds} onChange={(event) => setFixed((current) => ({ ...current, decimalOdds: event.target.value }))} /></label>
+          <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Oma todennäköisyysarvio %", en: "Your probability estimate %", es: "Tu probabilidad estimada %" })}<input className="sc-input mt-2 w-full" inputMode="decimal" placeholder="35" value={fixed.modelProbability} onChange={(event) => setFixed((current) => ({ ...current, modelProbability: event.target.value }))} /></label>
+          <div className="flex items-end"><button type="submit" className="sc-button-primary w-full">{tr({ fi: "Vertaa omaa arviota", en: "Compare your estimate", es: "Compara tu estimación" })}</button></div>
         </form>
-        {fixedResult && <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><Metric label="Implied" value={percent(fixedResult.impliedProbability)} /><Metric label="Model" value={percent(fixedResult.modelProbability)} /><Metric label="Fair odds" value={number(fixedResult.fairOdds, 2)} /><Metric label="Edge" value={percent(fixedResult.edgeProbability)} /><Metric label="EV" value={percent(fixedResult.expectedValue)} /></div>}
+        {breakEven !== null && <div className="mt-5 grid gap-2 sm:grid-cols-2" aria-live="polite">
+          <Metric label={tr({ fi: "Kannattavuusraja", en: "Break-even probability", es: "Umbral de rentabilidad" })} value={percent(breakEven)} />
+          <p className="self-center text-sm text-[var(--sc-text-secondary)]">{tr({ fi: "Kertoimesta laskettu raja, ei ennuste. Vertailu ja odotusarvo vaativat oman todennäköisyysarvion.", en: "A threshold from the odds, not a prediction. Comparison and expected value require your own probability estimate.", es: "Umbral según la cuota, no un pronóstico. La comparación y el valor esperado requieren tu propia estimación." })}</p>
+        </div>}
+        {matchingFixedResult && <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Metric label="Model" value={percent(matchingFixedResult.modelProbability)} /><Metric label="Fair odds" value={number(matchingFixedResult.fairOdds, 2)} /><Metric label="Edge" value={percent(matchingFixedResult.edgeProbability)} /><Metric label="EV" value={percent(matchingFixedResult.expectedValue)} /></div>}
       </section>
 
       <section className="sc-surface rounded-[1.65rem] p-5 sm:p-6">
@@ -87,8 +98,8 @@ export default function VeikkausIntelligenceClient() {
         <form className="grid gap-3 md:grid-cols-3" onSubmit={(event) => {
           event.preventDefault();
           void analyze("pool_popularity", {
-            modelProbability: Number(pool.modelProbability) / 100,
-            playedShare: Number(pool.playedShare) / 100,
+            modelProbability: parseManualVeikkausDecimal(pool.modelProbability) / 100,
+            playedShare: parseManualVeikkausDecimal(pool.playedShare) / 100,
           }, setPoolResult);
         }}>
           <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Mallin todennäköisyys %", en: "Model probability %", es: "Probabilidad del modelo %" })}<input className="sc-input mt-2 w-full" inputMode="decimal" value={pool.modelProbability} onChange={(event) => setPool((current) => ({ ...current, modelProbability: event.target.value }))} /></label>
@@ -104,8 +115,8 @@ export default function VeikkausIntelligenceClient() {
         <form className="grid gap-3 md:grid-cols-3" onSubmit={(event) => {
           event.preventDefault();
           void analyze("tulosveto", {
-            observedOdds: Number(score.observedOdds),
-            modelProbability: Number(score.modelProbability) / 100,
+            observedOdds: parseManualVeikkausDecimal(score.observedOdds),
+            modelProbability: parseManualVeikkausDecimal(score.modelProbability) / 100,
           }, setScoreResult);
         }}>
           <label className="text-sm font-bold text-[var(--sc-text-secondary)]">{tr({ fi: "Näkyvä kerroin", en: "Observed odds", es: "Cuota observada" })}<input className="sc-input mt-2 w-full" inputMode="decimal" value={score.observedOdds} onChange={(event) => setScore((current) => ({ ...current, observedOdds: event.target.value }))} /></label>

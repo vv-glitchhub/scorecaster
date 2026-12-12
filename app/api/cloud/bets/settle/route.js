@@ -7,7 +7,7 @@ import {
   publicError
 } from "../../../../../lib/api-security";
 import { findScoreEventForBet, settlePaperBetFromScore } from "../../../../../lib/paper-settlement-engine.mjs";
-import { loadScoreEvents } from "../../../../../lib/paper-score-provider.js";
+import { loadScoreEventBatch } from "../../../../../lib/paper-score-provider.js";
 import { SPORTS } from "../../../../../lib/sports";
 
 export const dynamic = "force-dynamic";
@@ -39,10 +39,6 @@ export async function POST(request) {
   });
   if (limited) return limited;
 
-  if (!process.env.ODDS_API_KEY) {
-    return jsonResponse({ ok: false, error: "Automatic score settlement is not configured" }, 503, requestId);
-  }
-
   const { data: openBets, error: loadError } = await auth.supabase
     .from("bets")
     .select(BET_SELECT)
@@ -62,9 +58,9 @@ export async function POST(request) {
       .map((bet) => String(bet.sport || ""))
       .filter((sport) => SUPPORTED_SPORTS.has(sport))
   )];
-  const checkedSports = requestedSports.slice(0, MAX_SPORTS_PER_CHECK);
+  const nextSports = requestedSports.slice(0, MAX_SPORTS_PER_CHECK);
 
-  if (!checkedSports.length) {
+  if (!nextSports.length) {
     return jsonResponse({
       ok: true,
       checked: bets.length,
@@ -75,15 +71,16 @@ export async function POST(request) {
     }, 200, requestId);
   }
 
-  const scoreResponses = await Promise.all(checkedSports.map((sport) => loadScoreEvents(sport)));
+  const { scoreResponses, checkedSports, skippedSports } = await loadScoreEventBatch(nextSports);
   const eventsBySport = new Map(scoreResponses.map((item) => [item.sport, item.events]));
   const providerWarnings = scoreResponses
     .filter((item) => item.warning)
-    .map((item) => ({ sport: item.sport, error: item.warning }));
+    .map((item) => ({ sport: item.sport, error: item.warning, ...(item.code ? { code: item.code } : {}) }));
 
   const candidates = bets
     .map((bet) => {
       if (String(bet.market || "h2h").toLowerCase() !== "h2h") return null;
+      if (typeof bet.updated_at !== "string" || !bet.updated_at.trim()) return null;
       const events = eventsBySport.get(String(bet.sport || "")) || [];
       const event = findScoreEventForBet(bet, events);
       const settlement = event ? settlePaperBetFromScore(bet, event) : null;
@@ -102,6 +99,7 @@ export async function POST(request) {
       settlementMonitorVersion: "manual-settlement-v1",
       settledAt,
       completedAt: settlement.completedAt,
+      scoreSourceUpdatedAt: settlement.scoreSourceUpdatedAt,
       finalScore: settlement.finalScore
     };
 
@@ -116,6 +114,9 @@ export async function POST(request) {
       .eq("id", bet.id)
       .eq("user_id", auth.user.id)
       .eq("status", "open")
+      // A score request may finish after a paper audit is saved. The old
+      // raw_pick cannot replace newer evidence even if the row is still open.
+      .eq("updated_at", bet.updated_at)
       .select(BET_SELECT)
       .maybeSingle();
 
@@ -124,6 +125,7 @@ export async function POST(request) {
 
   const settledRows = updates.filter((item) => item.data && !item.error).map((item) => item.data);
   const updateFailures = updates.filter((item) => item.error).length;
+  const notUpdated = updates.length - settledRows.length - updateFailures;
 
   return jsonResponse({
     ok: updateFailures === 0,
@@ -131,9 +133,10 @@ export async function POST(request) {
     settled: settledRows.length,
     pending: Math.max(0, bets.length - settledRows.length),
     checkedSports,
-    skippedSports: requestedSports.slice(MAX_SPORTS_PER_CHECK),
+    skippedSports: [...skippedSports, ...requestedSports.slice(MAX_SPORTS_PER_CHECK)],
     providerWarnings,
     updateFailures,
+    notUpdated,
     data: settledRows
   }, updateFailures === 0 ? 200 : 207, requestId);
 }

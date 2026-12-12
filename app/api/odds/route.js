@@ -1,5 +1,8 @@
 import { SPORTS } from "../../../lib/sports";
 import { enrichGamesWithVeikkaus } from "../../../lib/veikkaus-odds-provider.mjs";
+import { oddsFailureReason, shouldRetryWinnerMarket } from "../../../lib/odds-provider-retry.mjs";
+
+import { oddsProviderSport, scopePrimaryOdds } from "../../../lib/odds-provider-league.mjs";
 
 const ALLOWED_SPORTS = new Set(SPORTS.flatMap((group) => group.leagues.map((league) => league.key)));
 const ALLOWED_MARKETS = new Set(["h2h", "spreads", "totals"]);
@@ -27,7 +30,7 @@ function canonicalRequestUrl(request, sport, markets) {
 }
 
 async function fetchPrimaryOdds({ sport, markets, apiKey }) {
-  const url = new URL(`https://api.the-odds-api.com/v4/sports/${sport}/odds`);
+  const url = new URL(`https://api.the-odds-api.com/v4/sports/${oddsProviderSport(sport)}/odds`);
   url.searchParams.set("apiKey", apiKey);
   url.searchParams.set("regions", "eu");
   url.searchParams.set("markets", markets);
@@ -40,8 +43,10 @@ async function fetchPrimaryOdds({ sport, markets, apiKey }) {
       signal: AbortSignal.timeout(12000)
     });
     const data = await response.json().catch(() => null);
+    const scope = response.ok && Array.isArray(data) ? scopePrimaryOdds(data, sport) : null;
     return {
-      ok: response.ok && Array.isArray(data),
+      ok: scope !== null && !scope.wrongLeagueOnly,
+      scope,
       status: response.status,
       data,
       timedOut: false,
@@ -64,7 +69,7 @@ async function fetchPrimaryOdds({ sport, markets, apiKey }) {
 
 async function enrichAndRespond({ primary, sport, servedMarkets, requestedMarkets, fallbackReason = null }) {
   const veikkaus = await enrichGamesWithVeikkaus({
-    games: primary.data,
+    games: primary.scope.fixtures,
     sportKey: sport,
     markets: servedMarkets.split(",")
   });
@@ -73,11 +78,14 @@ async function enrichAndRespond({ primary, sport, servedMarkets, requestedMarket
   return json({
     ok: true,
     source: "live",
-    mode: marketFallback ? "live-partial-markets" : veikkaus.games.length ? "live" : "live-empty",
+    mode: marketFallback ? "live-partial-markets"
+      : primary.scope.dataQualityPartial ? "live-partial-data" : veikkaus.games.length ? "live" : "live-empty",
     sport,
     markets: servedMarkets,
     requestedMarkets,
     marketFallback,
+    dataQualityPartial: primary.scope.dataQualityPartial,
+    providerGames: primary.scope.providerGames,
     fallbackReason,
     regions: "eu",
     count: veikkaus.games.length,
@@ -132,7 +140,8 @@ export async function GET(request) {
   // Some leagues/providers expose H2H but not spreads/totals. Optional market
   // support must not make the entire league disappear from Top Picks. Retry the
   // canonical winner market only when a combined request fails.
-  if (requestedMarkets.includes(",") && requestedMarkets.includes("h2h")) {
+  let failure = primary;
+  if (shouldRetryWinnerMarket(primary, requestedMarkets)) {
     const h2h = await fetchPrimaryOdds({ sport, markets: "h2h", apiKey });
     if (h2h.ok) {
       return enrichAndRespond({
@@ -140,22 +149,24 @@ export async function GET(request) {
         sport,
         servedMarkets: "h2h",
         requestedMarkets,
-        fallbackReason: `Optional markets unavailable (primary HTTP ${primary.status ?? "timeout"})`
+        fallbackReason: `Optional markets unavailable (primary HTTP ${primary.status})`
       });
     }
+    failure = h2h;
   }
 
-  const upstreamStatus = primary.status !== null && primary.status >= 400 && primary.status < 500 ? 502 : 503;
+  const upstreamStatus = failure.scope?.wrongLeagueOnly || failure.status !== null && failure.status >= 400 && failure.status < 500 ? 502 : 503;
   return json(
     {
       ok: false,
       source: "upstream_error",
-      reason: primary.data?.message || (primary.timedOut ? "Live odds request timed out" : "Live odds provider is temporarily unavailable"),
-      upstreamStatus: primary.status,
+      reason: failure.scope?.wrongLeagueOnly ? "Live odds provider returned an unexpected league" : oddsFailureReason(failure),
+      ...(failure.scope?.wrongLeagueOnly ? { errorCode: "invalid-provider-league" } : {}),
+      upstreamStatus: failure.status,
       sport,
       markets: requestedMarkets,
       count: 0,
-      providerHeaders: primary.providerHeaders,
+      providerHeaders: failure.providerHeaders,
       data: []
     },
     upstreamStatus,

@@ -1,5 +1,7 @@
 import { SPORTS } from "../../../lib/sports";
-import { directoryFixtures, marketCoverage } from "../../../lib/live-market-availability.mjs";
+import { GET as getOddsRoute } from "../odds/route";
+import { directoryFixtures, marketCoverage, scopeLeagueFixtures } from "../../../lib/live-market-availability.mjs";
+import { fetchLiigaDirectory, LIIGA_DIRECTORY_LEAGUE as LIIGA } from "../../../lib/liiga-fixture-directory.mjs";
 import { createTopPicksFromGames } from "../../../lib/scorecaster-engine";
 import { enrichPickWithLiveIntelligence } from "../../../lib/agent-intelligence-loader";
 import { attachOwnedDecisionEvidenceBatch } from "../../../lib/owned-decision-evidence-v1";
@@ -17,6 +19,7 @@ import {
 
 const ALL_LEAGUES = SPORTS.flatMap((group) => group.leagues);
 const TOP_PICK_MARKETS = ["h2h", "spreads", "totals"];
+const REGULATION_UNVERIFIED = "regulation-market-unverified";
 const ANALYSIS_WINDOW_HOURS = 24 * 7;
 const FEATURED_WINDOW_HOURS = 72;
 const PROVIDER_MAX_FUTURE_HOURS = 24 * 45;
@@ -417,21 +420,41 @@ function parseLeagues(searchParams, now = Date.now()) {
 
 async function loadLeague(origin, league, now, { directory = false, eventId = "" } = {}) {
   const unavailable = (errorCode, httpStatus = null) => ({ ok: false, sportKey: league, errorCode, httpStatus, picks: [], fixtures: [], providerGames: 0, acceptedGames: 0 });
+  // The generic two-way engine cannot verify Liiga's 60-minute 1X2 market.
+  // Keep the fixture directory available without requesting or ranking those odds.
+  if (!directory && league === LIIGA) return unavailable(REGULATION_UNVERIFIED);
+  if (directory && league === LIIGA) {
+    const result = await fetchLiigaDirectory({
+      apiKey: process.env.SCORECASTER_LIIGA_EVENTS_API_KEY,
+      now, hours: ANALYSIS_WINDOW_HOURS, leagueTitle: findLeagueTitle(league)
+    });
+    if (!result.ok) return unavailable(result.errorCode, result.httpStatus);
+    return { ...result, sportKey: league, picks: [], acceptedGames: result.fixtures.length, scheduleOnly: true };
+  }
   try {
     const markets = directory ? "h2h" : TOP_PICK_MARKETS.join(",");
-    const response = await fetch(
+    // Invoke the existing validated odds route in-process. Protected preview
+    // deployments can block nested HTTP requests before they reach /api/odds.
+    // The odds route retains its own upstream timeout and H2H fallback.
+    const response = await getOddsRoute(new Request(
       `${origin}/api/odds?sport=${encodeURIComponent(league)}&markets=${encodeURIComponent(markets)}`,
-      { cache: "no-store", signal: AbortSignal.timeout(directory ? 18000 : 28000) }
-    );
+      { method: "GET", headers: { Accept: "application/json" } }
+    ));
 
-    if (!response.ok) return unavailable("provider-unavailable", response.status);
     const data = await response.json();
+    if (!response.ok) return unavailable(data?.errorCode === "invalid-provider-league"
+      ? "invalid-provider-league" : "provider-unavailable", response.status);
     if (data?.source !== "live" || data?.ok !== true) {
       return unavailable("invalid-provider-response", response.status);
     }
 
     const providerGames = getGamesFromResponse(data);
-    const structurallyValid = providerGames.filter((game) =>
+    const scoped = scopeLeagueFixtures(providerGames, league);
+    if (scoped.wrongLeagueOnly) return unavailable("invalid-provider-league", response.status);
+    const dataQualityPartial = data.dataQualityPartial === true || scoped.dataQualityPartial;
+    const providerGameCount = Number.isSafeInteger(data.providerGames) && data.providerGames >= providerGames.length
+      ? data.providerGames : providerGames.length;
+    const structurallyValid = scoped.fixtures.filter((game) =>
       isUsableLiveFixture(game, {
         now,
         maxFutureHours: PROVIDER_MAX_FUTURE_HOURS
@@ -442,7 +465,7 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
     );
 
     const fixtures = directoryFixtures(nearTermGames, league, findLeagueTitle(league));
-    if (directory) return { ok: true, sportKey: league, fixtures, picks: [], providerGames: providerGames.length, acceptedGames: fixtures.length };
+    if (directory) return { ok: true, sportKey: league, dataQualityPartial, fixtures, picks: [], providerGames: providerGameCount, acceptedGames: fixtures.length };
     // An event drill-down must not depend on making the league top 24.
     const analysisGames = eventId ? nearTermGames.filter((game) => String(game.id) === eventId) : nearTermGames;
     const picks = TOP_PICK_MARKETS.flatMap((marketKey) =>
@@ -468,9 +491,10 @@ async function loadLeague(origin, league, now, { directory = false, eventId = ""
       ok: true,
       sportKey: league,
       marketFallback: data.marketFallback === true,
+      dataQualityPartial,
       fixtures,
       picks,
-      providerGames: providerGames.length,
+      providerGames: providerGameCount,
       acceptedGames: nearTermGames.length
     };
   } catch (error) {
@@ -523,11 +547,18 @@ export async function GET(request) {
   const leagueResults = await Promise.all(leagues.map((league) => loadLeague(origin, league, now, { directory: view === "directory", eventId })));
   const coverage = marketCoverage(leagueResults);
   if (coverage.allUnavailable) {
-    return Response.json({ ok: false, error: "Live market data is temporarily unavailable", errorCode: "market-data-unavailable", ...coverage, data: [], events: [], paperOnly: true }, { status: 503, headers: CACHE_HEADERS });
+    const regulationUnverified = leagueResults.every((result) => result.errorCode === REGULATION_UNVERIFIED);
+    return Response.json({
+      ok: false,
+      error: regulationUnverified ? "Liiga 60-minute market has not been verified" : "Live market data is temporarily unavailable",
+      errorCode: regulationUnverified ? REGULATION_UNVERIFIED : "market-data-unavailable",
+      ...coverage, data: [], events: [], paperOnly: true
+    }, { status: 503, headers: CACHE_HEADERS });
   }
   if (view === "directory") {
     const events = leagueResults.flatMap(result => result.fixtures).sort((a, b) => Date.parse(a.commenceTime) - Date.parse(b.commenceTime));
-    return Response.json({ ok: true, view, source: "live-odds-provider-only", generatedAt: new Date(now).toISOString(), analysisWindowHours: ANALYSIS_WINDOW_HOURS, leagues, ...coverage, acceptedGames: events.length, count: events.length, events, data: [], paperOnly: true }, { headers: CACHE_HEADERS });
+    const hasScheduleOnlySource = leagueResults.some(result => result.scheduleOnly === true);
+    return Response.json({ ok: true, view, source: hasScheduleOnlySource ? "provider-fixture-directory" : "live-odds-provider-only", generatedAt: new Date(now).toISOString(), analysisWindowHours: ANALYSIS_WINDOW_HOURS, leagues, ...coverage, acceptedGames: events.length, count: events.length, events, data: [], paperOnly: true }, { headers: CACHE_HEADERS });
   }
   const allPicks = leagueResults.flatMap((result) => result.picks);
   const ownedEvidenceResult = await boundedOptional(
