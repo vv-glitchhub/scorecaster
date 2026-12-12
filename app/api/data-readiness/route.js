@@ -31,16 +31,16 @@ export async function GET() {
       status: "database-unconfigured",
       data: buildDataReadiness({
         acquisition,
-        marketCapture: { workerEnabled: activation.enabled },
-        liveMonitor: { provider },
-        shadowLearning: {}
+        marketCapture: { workerEnabled: activation.enabled, sourceAvailable: false },
+        liveMonitor: { provider, sourceAvailable: false },
+        shadowLearning: { sourceAvailable: false }
       }),
       paperOnly: true
     }, { status: 503, headers: HEADERS });
   }
 
   const since = new Date(Date.now() - 24 * 3600000).toISOString();
-  const [captureRun, captureSnapshots, liveRun, liveSnapshots, liveLatest, shadowSettled, shadowClv, shadowReady, shadowCycle] = await Promise.all([
+  const reads = await Promise.allSettled([
     admin.from("market_capture_runs_v2")
       .select("id,status,source_id,league_count,event_count,record_count,rejected_count,duplicate_count,started_at,completed_at")
       .order("started_at", { ascending: false }).limit(1).maybeSingle(),
@@ -60,23 +60,36 @@ export async function GET() {
       .order("created_at", { ascending: false }).limit(1).maybeSingle()
   ]);
 
-  const queryErrors = [captureRun, captureSnapshots, liveRun, liveSnapshots, liveLatest, shadowSettled, shadowClv, shadowReady, shadowCycle]
-    .filter((result) => result?.error)
-    .map((result) => ({ code: result.error.code || null, message: "Readiness source unavailable" }));
+  const countReads = new Set([1, 3, 5, 6, 7]);
+  const results = reads.map((item, index) => {
+    const value = item.status === "fulfilled" ? item.value : null;
+    if (!value || (!value.error && (countReads.has(index)
+      ? !Number.isSafeInteger(value.count) || value.count < 0
+      : !Object.hasOwn(value, "data")))) return { error: { code: "read-failed" } };
+    return value;
+  });
+  const [captureRun, captureSnapshots, liveRun, liveSnapshots, liveLatest,
+    shadowSettled, shadowClv, shadowReady, shadowCycle] = results;
+  const unavailableSourceCount = results.filter((result) => result.error).length;
+  const allUnavailable = unavailableSourceCount === results.length;
+  const available = (...group) => group.every((result) => !result.error);
   const data = buildDataReadiness({
     acquisition,
     marketCapture: {
       workerEnabled: activation.enabled,
+      sourceAvailable: available(captureRun, captureSnapshots),
       latestRun: safe(captureRun),
       snapshotCount: count(captureSnapshots)
     },
     liveMonitor: {
       provider,
+      sourceAvailable: available(liveRun, liveSnapshots, liveLatest),
       latestRun: safe(liveRun),
       snapshots24h: count(liveSnapshots),
       latestSnapshot: safe(liveLatest)
     },
     shadowLearning: {
+      sourceAvailable: available(shadowSettled, shadowClv, shadowReady, shadowCycle),
       settledCount: count(shadowSettled),
       clvCount: count(shadowClv),
       reviewReadyCount: count(shadowReady),
@@ -85,12 +98,12 @@ export async function GET() {
   });
 
   return Response.json({
-    ok: true,
-    status: queryErrors.length ? "partial" : "ready",
+    ok: !allUnavailable,
+    status: allUnavailable ? "database-unavailable" : unavailableSourceCount ? "partial" : "ready",
     data,
-    unavailableSourceCount: queryErrors.length,
+    unavailableSourceCount,
     personalDataReturned: false,
     secretsReturned: false,
     paperOnly: true
-  }, { headers: HEADERS });
+  }, { status: allUnavailable ? 503 : 200, headers: HEADERS });
 }
