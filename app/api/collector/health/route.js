@@ -2,6 +2,8 @@ import { getSupabaseAdmin } from "../../../../lib/supabase-admin";
 import { collectorRegistrySummary } from "../../../../lib/collector-source-registry.mjs";
 import { buildCollectorCoverage, buildCollectorSourceQuality, detectCollectorIncidents } from "../../../../lib/collector-insights.mjs";
 
+import { verifyCollectorReceipt } from "../../../../lib/collector-health-receipt.mjs";
+
 export const dynamic = "force-dynamic";
 
 const HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
@@ -36,14 +38,14 @@ export async function GET() {
       admin.from("collector_runs").select("id", { count: "exact", head: true }).gte("started_at", since),
       admin.from("collector_records").select("id", { count: "exact", head: true }).gte("collected_at", since),
       admin.from("collector_records").select("id", { count: "exact", head: true }).eq("publishable", true).gte("collected_at", since),
-      admin.from("collector_records").select("source_id,event_id,sport,metric,observed_at,collected_at,confidence,source_trust").eq("publishable", true).gte("collected_at", since).order("collected_at", { ascending: false }).limit(1000)
+      admin.from("collector_records").select("run_id,source_id,event_id,sport,metric,observed_at,collected_at,confidence,source_trust").eq("publishable", true).gte("collected_at", since).order("collected_at", { ascending: false }).limit(1000)
     ]);
     for (const result of [latestRun, recentRuns, runCount, recordCount, publishableCount, recentRecords]) if (result.error) throw result.error;
 
     const lastStartedAt = latestRun.data?.started_at || null;
-    const ageMinutes = lastStartedAt ? Math.max(0, Math.round((Date.now() - new Date(lastStartedAt).getTime()) / 60_000)) : null;
-    const stale = ageMinutes === null || ageMinutes > 90;
-    const lastFailed = latestRun.data?.status === "failed";
+    const startTime = Date.parse(lastStartedAt || "");
+    const ageMinutes = Number.isFinite(startTime) && startTime <= Date.now() ? Math.round((Date.now() - startTime) / 60_000) : null;
+
     const runRows = Array.isArray(recentRuns.data) ? recentRuns.data : [];
     const successfulRuns = runRows.filter((run) => run.status === "success").length;
     const partialRuns = runRows.filter((run) => run.status === "partial").length;
@@ -57,7 +59,9 @@ export async function GET() {
     const coverage = buildCollectorCoverage(records);
     const incidents = detectCollectorIncidents({ records, sourceQuality, coverage });
     const criticalIncident = incidents.some((incident) => incident.severity === "critical");
-    const status = lastFailed || criticalIncident ? "degraded" : stale ? "stale" : "healthy";
+    const receipt = verifyCollectorReceipt(latestRun.data, records);
+    const status = receipt.code === "latest-completion-stale" ? "stale"
+      : !receipt.verified || criticalIncident ? "degraded" : "healthy";
 
     return response({
       ok: status === "healthy",
@@ -66,6 +70,7 @@ export async function GET() {
       checkedAt: new Date().toISOString(),
       databaseConfigured: true,
       migrationActive: true,
+      receipt,
       lastRun: latestRun.data ? {
         id: latestRun.data.id,
         status: latestRun.data.status,
@@ -76,8 +81,8 @@ export async function GET() {
         rejected: Number(latestRun.data.rejected_count || 0),
         publishable: Number(latestRun.data.publishable_count || 0),
         researchOnly: Number(latestRun.data.research_only_count || 0),
-        sources: latestRun.data.source_status || [],
-        errors: latestRun.data.errors || []
+        sourceCount: Array.isArray(latestRun.data.source_status) ? latestRun.data.source_status.length : 0,
+        errorCount: Array.isArray(latestRun.data.errors) ? latestRun.data.errors.length : 0
       } : null,
       last24Hours: {
         runs: Number(runCount.count || 0),
@@ -103,13 +108,14 @@ export async function GET() {
       safety: { paperOnly: true, probabilityChanged: false, researchDataPublished: false }
     }, status === "healthy" ? 200 : 503);
   } catch (error) {
+    const missingMigration = migrationMissing(error);
     return response({
       ok: false,
-      status: migrationMissing(error) ? "not-activated" : "error",
+      status: missingMigration ? "not-activated" : "error",
       version: "scorecaster-collector-health-v3",
-      migrationActive: false,
-      migrationRequired: migrationMissing(error) ? "supabase/scorecaster_collector_v1.sql" : undefined,
-      error: process.env.NODE_ENV === "production" ? "Collector health check failed" : String(error)
+      migrationActive: missingMigration ? false : null,
+      migrationRequired: missingMigration ? "supabase/scorecaster_collector_v1.sql" : undefined,
+      error: "Collector health check failed"
     }, 503);
   }
 }
