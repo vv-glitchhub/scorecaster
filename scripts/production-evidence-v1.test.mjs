@@ -186,3 +186,37 @@ test("public API, UI, workflow and documentation preserve the audited paper-only
     assert.doesNotMatch(text, /placeBet|deposit|withdraw|bookmakerPassword/i);
   }
 });
+
+test("latest collector run must be completed, successful, timely, and nonempty for readiness", () => {
+  for (const change of [
+    { status: "running", completed_at: null },
+    { status: "failed" },
+    { status: "partial" },
+    { publishable_count: 0 },
+    { publishable_count: null },
+    { completed_at: new Date(NOW + 1000).toISOString() },
+    { completed_at: new Date(NOW - 90_000).toISOString() },
+    { started_at: new Date(NOW + 1000).toISOString(), completed_at: new Date(NOW + 2000).toISOString() },
+  ]) {
+    const fixture = healthyFixture()
+    fixture.collectorRuns[0] = { ...fixture.collectorRuns[0], ...change }
+    const report = buildProductionEvidence(fixture)
+    assert.equal(report.ready, false, JSON.stringify(change))
+    assert.equal(report.worker.fresh, false, JSON.stringify(change))
+    assert.notEqual(report.worker.state, "enabled", JSON.stringify(change))
+  }
+})
+
+test("future or impossible completions cannot inflate the verified worker denominator", () => {
+  const fixture = healthyFixture()
+  fixture.collectorRuns.push({
+    status: "success",
+    started_at: new Date(NOW - 30 * 60000).toISOString(),
+    completed_at: new Date(NOW + 60000).toISOString(),
+    publishable_count: 100,
+  })
+  const report = buildProductionEvidence(fixture)
+  assert.equal(report.worker.denominator, 20)
+  assert.equal(report.worker.invalidCompletedCycles, 1)
+  assert.equal(report.worker.fresh, true)
+})
